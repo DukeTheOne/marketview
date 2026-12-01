@@ -10,6 +10,18 @@ import {
   type Timeframe,
 } from '../schemas/market';
 
+export interface SetActiveTickerOptions {
+  /** When true, skips calling refreshQuotes([ticker]) (used during batch startup hydration). */
+  skipQuoteRefresh?: boolean;
+  /** When true, forces fetching 15m intraday candles alongside primary candles. */
+  includeIntraday?: boolean;
+}
+
+export interface RefreshActiveCandlesOptions {
+  /** When true, forces fetching 15m intraday candles even on historical timeframes (1W..1Y). */
+  includeIntraday?: boolean;
+}
+
 export interface MarketState {
   providerId: string;
   activeTicker: string;
@@ -23,9 +35,15 @@ export interface MarketState {
   error: string | null;
 
   setProvider: (newProvider: MarketDataProvider) => Promise<void>;
-  setActiveTicker: (ticker: string) => Promise<void>;
+  setActiveTicker: (
+    ticker: string,
+    options?: SetActiveTickerOptions
+  ) => Promise<void>;
   setActiveTimeframe: (timeframe: Timeframe) => Promise<void>;
-  refreshActiveCandles: () => Promise<OHLCVCandle[]>;
+  refreshActiveCandles: (
+    options?: RefreshActiveCandlesOptions
+  ) => Promise<OHLCVCandle[]>;
+  ensureIntradayCandles: (ticker?: string) => Promise<OHLCVCandle[]>;
   refreshQuotes: (tickers: string[]) => Promise<void>;
   searchTickers: (query: string) => Promise<TickerSearchResult[]>;
 }
@@ -48,6 +66,7 @@ export function createMarketStore(
 ): MarketStore {
   let provider = initialProvider;
   let activeCandleRequestId = 0;
+  const inFlightIntradayRequests = new Map<string, Promise<OHLCVCandle[]>>();
   const normalizedInitialTicker = TickerSymbolSchema.parse(initialTicker);
   const validatedTimeframe = TimeframeSchema.parse(initialTimeframe);
 
@@ -81,14 +100,20 @@ export function createMarketStore(
       ]);
     },
 
-    setActiveTicker: async (rawTicker: string) => {
+    setActiveTicker: async (
+      rawTicker: string,
+      options?: SetActiveTickerOptions
+    ) => {
       const ticker = TickerSymbolSchema.parse(rawTicker);
       activeCandleRequestId++;
       set({ activeTicker: ticker, error: null });
-      await Promise.all([
-        get().refreshActiveCandles(),
-        get().refreshQuotes([ticker]),
-      ]);
+      const candlePromise = get().refreshActiveCandles({
+        includeIntraday: options?.includeIntraday,
+      });
+      const quotePromise = options?.skipQuoteRefresh
+        ? Promise.resolve()
+        : get().refreshQuotes([ticker]);
+      await Promise.all([candlePromise, quotePromise]);
     },
 
     setActiveTimeframe: async (rawTimeframe: Timeframe) => {
@@ -125,7 +150,7 @@ export function createMarketStore(
       await get().refreshActiveCandles();
     },
 
-    refreshActiveCandles: async () => {
+    refreshActiveCandles: async (options?: RefreshActiveCandlesOptions) => {
       const { activeTicker, activeTimeframe } = get();
       const seriesKey = getCandleSeriesKey(activeTicker, activeTimeframe);
       set({ isLoadingCandles: true, error: null });
@@ -139,22 +164,28 @@ export function createMarketStore(
           limit: candleLimit,
         });
 
+        const shouldFetchIntraday =
+          Boolean(options?.includeIntraday) ||
+          activeTimeframe === '1D';
+
         const intradayPromise =
           activeTimeframe === '15m'
             ? Promise.resolve([] as OHLCVCandle[])
-            : provider
-                .getCandles({
-                  ticker: activeTicker,
-                  timeframe: '15m',
-                  limit: 600,
-                })
-                .catch((err) => {
-                  console.warn(
-                    `[marketStore] Non-blocking intraday fetch warning for ${activeTicker}:`,
-                    err
-                  );
-                  return [] as OHLCVCandle[];
-                });
+            : !shouldFetchIntraday
+              ? Promise.resolve([] as OHLCVCandle[])
+              : provider
+                  .getCandles({
+                    ticker: activeTicker,
+                    timeframe: '15m',
+                    limit: 600,
+                  })
+                  .catch((err) => {
+                    console.warn(
+                      `[marketStore] Non-blocking intraday fetch warning for ${activeTicker}:`,
+                      err
+                    );
+                    return [] as OHLCVCandle[];
+                  });
 
         const [candles, intradayCandles] = await Promise.all([
           primaryPromise,
@@ -194,6 +225,55 @@ export function createMarketStore(
         set({ isLoadingCandles: false, error: message });
         return [];
       }
+    },
+
+    ensureIntradayCandles: async (rawTicker?: string) => {
+      const targetTicker = rawTicker
+        ? TickerSymbolSchema.parse(rawTicker)
+        : get().activeTicker;
+      const cached = get().intradayCandlesByTicker[targetTicker];
+      if (cached && cached.length > 0) {
+        return cached;
+      }
+
+      const existingInFlight = inFlightIntradayRequests.get(targetTicker);
+      if (existingInFlight) {
+        return existingInFlight;
+      }
+
+      const fetchPromise = (async () => {
+        try {
+          const candles = await provider.getCandles({
+            ticker: targetTicker,
+            timeframe: '15m',
+            limit: 600,
+          });
+          if (candles.length > 0) {
+            set((state) => ({
+              candlesByKey: {
+                ...state.candlesByKey,
+                [getCandleSeriesKey(targetTicker, '15m')]: candles,
+              },
+              intradayCandlesByTicker: {
+                ...state.intradayCandlesByTicker,
+                [targetTicker]: candles,
+              },
+            }));
+          }
+          return candles;
+        } catch (err) {
+          console.warn(
+            `[marketStore] Non-blocking intraday fetch warning for ${targetTicker}:`,
+            err
+          );
+          return [];
+        } finally {
+          inFlightIntradayRequests.delete(targetTicker);
+        }
+      })();
+
+      inFlightIntradayRequests.set(targetTicker, fetchPromise);
+      return fetchPromise;
     },
 
     refreshQuotes: async (rawTickers: string[]) => {

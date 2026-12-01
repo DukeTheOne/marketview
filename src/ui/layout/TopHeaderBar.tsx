@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
-  AlertTriangle,
   Bell,
   BellRing,
   BookOpen,
@@ -21,6 +20,7 @@ import {
   PRIMARY_TIMEFRAMES,
   type TickerQuote,
   type Timeframe,
+  type WorkspaceViewMode,
 } from '../../core/schemas/market';
 import { PriceAlertsPopover } from '../alerts/PriceAlertsPopover';
 import {
@@ -48,6 +48,7 @@ const TIMEFRAMES: readonly Timeframe[] = PRIMARY_TIMEFRAMES;
 export interface TopHeaderBarProps {
   activeTicker: string;
   activeTimeframe?: Timeframe;
+  activeViewMode?: WorkspaceViewMode;
   quote: TickerQuote | undefined;
   providerId: string;
   isLoading: boolean;
@@ -122,6 +123,7 @@ export interface TopHeaderBarProps {
 export function TopHeaderBar({
   activeTicker,
   activeTimeframe: _activeTimeframe,
+  activeViewMode,
   quote,
   providerId,
   isLoading,
@@ -295,18 +297,22 @@ export function TopHeaderBar({
           <div className="flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5">
             {TIMEFRAMES.map((tf) => {
               const isPulsing = pulsingTimeframe === tf;
+              const is1DActiveView = tf === '1D' && activeViewMode === 'daily_1d';
               return (
                 <button
                   key={tf}
                   type="button"
                   data-testid={`timeframe-btn-${tf}`}
                   data-pulsing={isPulsing ? 'true' : 'false'}
+                  data-active-view={is1DActiveView ? 'true' : undefined}
                   onClick={() => handleTimeframeClick(tf)}
                   title={`Focus ${tf} scope`}
                   className={`rounded-md px-2.5 py-1 font-mono text-xs font-medium transition-all duration-200 active:scale-90 ${
                     isPulsing
                       ? 'scale-95 bg-emerald-500/25 text-emerald-300 ring-1 ring-emerald-400/60 shadow-inner'
-                      : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-100'
+                      : is1DActiveView
+                        ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/40'
+                        : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-100'
                   }`}
                 >
                   {tf}
@@ -488,23 +494,6 @@ export function TopHeaderBar({
               onChangePollInterval={onChangePollInterval ?? (() => {})}
             />
           </div>
-
-          {providerId === 'deterministic-demo' && (
-            <button
-              type="button"
-              onClick={() => {
-                setIsProviderSettingsOpen(true);
-                setIsAlertsOpen(false);
-                setIsShortcutsOpen(false);
-                setIsSyncOpen(false);
-              }}
-              title="Add a free Finnhub API key to stream live market quotes directly on GitHub Pages"
-              className="hidden lg:flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition"
-            >
-              <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
-              <span>Add Free API Key</span>
-            </button>
-          )}
 
           <button
             type="button"

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   formatCompactVolume,
   getActiveChartStyle,
@@ -9,6 +10,16 @@ export interface IndicatorToolbarProps {
   activeIndicators: IndicatorId[];
   onToggleIndicator: (id: IndicatorId) => void;
   summary: ChartIndicatorsSummary;
+  /**
+   * When true (minimalist mode in App.tsx), only CANDLE/PRICE, VOL, and currently active
+   * secondary overlays are shown by default, with inactive overlays tucked behind a "+ Overlays" toggle.
+   * Defaults to false so existing standalone unit tests render all buttons by default.
+   */
+  collapsibleSecondary?: boolean;
+  /**
+   * When true (when chart watermark is hidden), positions toolbar at top-3 left-3 instead of top-14 left-4.
+   */
+  compactTopPosition?: boolean;
 }
 
 interface OverlayToggleConfig {
@@ -64,7 +75,10 @@ export function IndicatorToolbar({
   activeIndicators,
   onToggleIndicator,
   summary,
+  collapsibleSecondary = false,
+  compactTopPosition = false,
 }: IndicatorToolbarProps) {
+  const [isSecondaryExpanded, setIsSecondaryExpanded] = useState(false);
   const activeStyle = getActiveChartStyle(activeIndicators);
   const isCandles = activeStyle === 'CANDLES';
   const priceReadout =
@@ -82,10 +96,20 @@ export function IndicatorToolbar({
       ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
       : 'border-slate-800 bg-slate-900/80 text-slate-300';
 
+  const visibleOverlays = OVERLAY_TOGGLES.filter((item) => {
+    if (item.id === 'VOLUME') return true;
+    if (!collapsibleSecondary || isSecondaryExpanded) return true;
+    return activeIndicators.includes(item.id);
+  });
+
+  const showRsiBadge = !collapsibleSecondary || isSecondaryExpanded;
+
   return (
     <div
       data-testid="indicator-toolbar"
-      className="pointer-events-auto absolute top-14 left-4 z-10 flex flex-wrap items-center gap-1.5"
+      className={`pointer-events-auto absolute ${
+        compactTopPosition ? 'top-3 left-3' : 'top-14 left-4'
+      } z-10 flex flex-wrap items-center gap-1.5`}
     >
       {/* Primary Chart Style Toggle: CANDLE / PRICE */}
       <button
@@ -131,7 +155,7 @@ export function IndicatorToolbar({
         )}
       </button>
 
-      {OVERLAY_TOGGLES.map((item) => {
+      {visibleOverlays.map((item) => {
         const isActive = activeIndicators.includes(item.id);
         const readout = item.formatValue(summary);
 
@@ -162,23 +186,38 @@ export function IndicatorToolbar({
       })}
 
       {/* Live RSI(14) Readout Badge */}
-      <div
-        data-testid="indicator-rsi-badge"
-        className={`flex items-center gap-1.5 rounded border px-2 py-1 font-mono text-[11px] backdrop-blur-sm ${rsiBadgeClass}`}
-      >
-        <span className="font-semibold">RSI(14)</span>
-        <span>{rsi !== null ? rsi.toFixed(2) : '—'}</span>
-        {isOverbought && (
-          <span className="rounded bg-rose-500/20 px-1 py-0.2 text-[9px] font-bold uppercase text-rose-300">
-            OB
-          </span>
-        )}
-        {isOversold && (
-          <span className="rounded bg-emerald-500/20 px-1 py-0.2 text-[9px] font-bold uppercase text-emerald-300">
-            OS
-          </span>
-        )}
-      </div>
+      {showRsiBadge && (
+        <div
+          data-testid="indicator-rsi-badge"
+          className={`flex items-center gap-1.5 rounded border px-2 py-1 font-mono text-[11px] backdrop-blur-sm ${rsiBadgeClass}`}
+        >
+          <span className="font-semibold">RSI(14)</span>
+          <span>{rsi !== null ? rsi.toFixed(2) : '—'}</span>
+          {isOverbought && (
+            <span className="rounded bg-rose-500/20 px-1 py-0.2 text-[9px] font-bold uppercase text-rose-300">
+              OB
+            </span>
+          )}
+          {isOversold && (
+            <span className="rounded bg-emerald-500/20 px-1 py-0.2 text-[9px] font-bold uppercase text-emerald-300">
+              OS
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Collapsible Disclosure Pill */}
+      {collapsibleSecondary && (
+        <button
+          type="button"
+          data-testid="indicator-more-toggle"
+          aria-expanded={isSecondaryExpanded}
+          onClick={() => setIsSecondaryExpanded((prev) => !prev)}
+          className="flex items-center gap-1 rounded border border-slate-800/80 bg-slate-900/70 px-2 py-1 font-mono text-[11px] text-slate-400 transition-colors backdrop-blur-sm hover:border-slate-700 hover:text-slate-200"
+        >
+          <span>{isSecondaryExpanded ? 'Hide Overlays' : '+ Overlays'}</span>
+        </button>
+      )}
     </div>
   );
 }

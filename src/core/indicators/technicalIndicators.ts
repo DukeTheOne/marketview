@@ -138,6 +138,21 @@ function sortAndValidateCandles(candles: OHLCVCandle[]): OHLCVCandle[] {
   if (!Array.isArray(candles) || candles.length === 0) {
     return [];
   }
+  let isSortedAndValid = true;
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    if (!c || !Number.isFinite(c.timestamp) || !Number.isFinite(c.close)) {
+      isSortedAndValid = false;
+      break;
+    }
+    if (i > 0 && c.timestamp < candles[i - 1]!.timestamp) {
+      isSortedAndValid = false;
+      break;
+    }
+  }
+  if (isSortedAndValid) {
+    return candles;
+  }
   const filtered = candles.filter(
     (c) => c && Number.isFinite(c.timestamp) && Number.isFinite(c.close)
   );
@@ -183,12 +198,10 @@ export function calculateSMA(
     }
 
     if (i >= period - 1) {
-      points.push(
-        IndicatorPointSchema.parse({
-          timestamp: current.timestamp,
-          value: round2(windowSum / period),
-        })
-      );
+      points.push({
+        timestamp: current.timestamp,
+        value: round2(windowSum / period),
+      });
     }
   }
 
@@ -233,10 +246,10 @@ export function calculateEMA(
   let ema = seedSum / period;
   const multiplier = 2 / (period + 1);
   const points: IndicatorPoint[] = [
-    IndicatorPointSchema.parse({
+    {
       timestamp: seedCandle.timestamp,
       value: round2(ema),
-    }),
+    },
   ];
 
   for (let i = period; i < sorted.length; i++) {
@@ -245,12 +258,10 @@ export function calculateEMA(
       continue;
     }
     ema = (candle.close - ema) * multiplier + ema;
-    points.push(
-      IndicatorPointSchema.parse({
-        timestamp: candle.timestamp,
-        value: round2(ema),
-      })
-    );
+    points.push({
+      timestamp: candle.timestamp,
+      value: round2(ema),
+    });
   }
 
   return points;
@@ -280,6 +291,13 @@ export function calculateBollingerBands(
   }
 
   const points: BollingerPoint[] = [];
+  let sum = 0;
+  for (let j = 0; j < period - 1; j++) {
+    const item = sorted[j];
+    if (item) {
+      sum += item.close;
+    }
+  }
 
   for (let i = period - 1; i < sorted.length; i++) {
     const current = sorted[i];
@@ -287,11 +305,11 @@ export function calculateBollingerBands(
       continue;
     }
 
-    let sum = 0;
-    for (let j = i - period + 1; j <= i; j++) {
-      const item = sorted[j];
-      if (item) {
-        sum += item.close;
+    sum += current.close;
+    if (i >= period) {
+      const exiting = sorted[i - period];
+      if (exiting) {
+        sum -= exiting.close;
       }
     }
     const mean = sum / period;
@@ -310,14 +328,12 @@ export function calculateBollingerBands(
     const upper = round2(mean + stdDevMultiplier * stdDev);
     const lower = round2(mean - stdDevMultiplier * stdDev);
 
-    points.push(
-      BollingerPointSchema.parse({
-        timestamp: current.timestamp,
-        middle,
-        upper,
-        lower,
-      })
-    );
+    points.push({
+      timestamp: current.timestamp,
+      middle,
+      upper,
+      lower,
+    });
   }
 
   return points;
@@ -347,12 +363,10 @@ export function calculateVWAP(candles: OHLCVCandle[]): IndicatorPoint[] {
     }
 
     if (cumulativeVolume > 0) {
-      points.push(
-        IndicatorPointSchema.parse({
-          timestamp: candle.timestamp,
-          value: round2(cumulativeTPV / cumulativeVolume),
-        })
-      );
+      points.push({
+        timestamp: candle.timestamp,
+        value: round2(cumulativeTPV / cumulativeVolume),
+      });
     }
   }
 
@@ -422,10 +436,10 @@ export function calculateRSI(
   }
 
   const points: IndicatorPoint[] = [
-    IndicatorPointSchema.parse({
+    {
       timestamp: firstRsiCandle.timestamp,
       value: computeRsiFromAverages(avgGain, avgLoss),
-    }),
+    },
   ];
 
   for (let i = period + 1; i < sorted.length; i++) {
@@ -441,12 +455,10 @@ export function calculateRSI(
     avgGain = (avgGain * (period - 1) + gain) / period;
     avgLoss = (avgLoss * (period - 1) + loss) / period;
 
-    points.push(
-      IndicatorPointSchema.parse({
-        timestamp: curr.timestamp,
-        value: computeRsiFromAverages(avgGain, avgLoss),
-      })
-    );
+    points.push({
+      timestamp: curr.timestamp,
+      value: computeRsiFromAverages(avgGain, avgLoss),
+    });
   }
 
   return points;

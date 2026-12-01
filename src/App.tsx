@@ -220,7 +220,9 @@ export function App() {
           .selectWatchlist(hydratedPrefs.activeWatchlistId);
       }
 
-      await marketStore.getState().setActiveTicker(hydratedPrefs.activeTicker);
+      await marketStore
+        .getState()
+        .setActiveTicker(hydratedPrefs.activeTicker, { skipQuoteRefresh: true });
       await marketStore
         .getState()
         .setActiveTimeframe(DEFAULT_INITIAL_TIMEFRAME);
@@ -229,9 +231,12 @@ export function App() {
         hydratedWatchlists.find(
           (w) => w.id === hydratedPrefs.activeWatchlistId
         ) ?? hydratedWatchlists[0];
-      const initialTickers = selectedList?.tickers ?? [
-        hydratedPrefs.activeTicker,
-      ];
+      const initialTickers = Array.from(
+        new Set([
+          ...(selectedList?.tickers ?? []),
+          hydratedPrefs.activeTicker,
+        ])
+      );
       await marketStore.getState().refreshQuotes(initialTickers);
 
       const initialBackup: WorkspaceBackup = {
@@ -278,6 +283,23 @@ export function App() {
 
     return () => clearInterval(intervalId);
   }, [savedPreferences.pollIntervalSec, marketStore, activeTicker, activeWatchlist]);
+
+  // Lazy intraday candles fetching for 1D view or 15m intraday overlay
+  useEffect(() => {
+    if (!isHydrated) return;
+    const needsIntraday =
+      activeViewMode === 'daily_1d' ||
+      savedPreferences.activeIndicators.includes('PRICE_15M');
+    if (needsIntraday) {
+      void marketStore.getState().ensureIntradayCandles(activeTicker);
+    }
+  }, [
+    isHydrated,
+    activeTicker,
+    activeViewMode,
+    savedPreferences.activeIndicators,
+    marketStore,
+  ]);
 
   // Minimalist Keyboard-First Workflow Shortcuts
   useEffect(() => {
@@ -871,6 +893,7 @@ export function App() {
       <TopHeaderBar
         activeTicker={activeTicker}
         activeTimeframe={activeTimeframe}
+        activeViewMode={activeViewMode}
         quote={activeQuote}
         providerId={providerId}
         providerMode={savedPreferences.providerMode}
@@ -998,7 +1021,14 @@ export function App() {
               candles={activeCandles}
               intradayCandles={activeIntradayCandles}
               isLoading={isLoadingCandles}
+              showWatermark={false}
+              minimalistIndicators={true}
               defaultIndicators={savedPreferences.activeIndicators}
+              onActiveIndicatorsChange={(next) => {
+                void preferencesStore
+                  .getState()
+                  .updatePreferences({ activeIndicators: next });
+              }}
               focusRevision={focusRevision}
               renderOverlayLayer={(hostContext) => (
                 <>

@@ -46,6 +46,9 @@ export interface ChartContainerProps {
   intradayCandles?: OHLCVCandle[];
   isLoading?: boolean;
   defaultIndicators?: IndicatorId[];
+  onActiveIndicatorsChange?: (indicators: IndicatorId[]) => void;
+  showWatermark?: boolean;
+  minimalistIndicators?: boolean;
   /**
    * Optional monotonic counter incremented when user explicitly clicks a timeframe button
    * so clicking the active timeframe re-focuses the viewport back onto that horizon.
@@ -65,6 +68,9 @@ export function ChartContainer({
   intradayCandles = [],
   isLoading = false,
   defaultIndicators = DEFAULT_ACTIVE_INDICATORS,
+  onActiveIndicatorsChange,
+  showWatermark = true,
+  minimalistIndicators = false,
   focusRevision = 0,
   renderOverlayLayer,
 }: ChartContainerProps) {
@@ -117,12 +123,14 @@ export function ChartContainer({
 
   const handleToggleIndicator = (id: IndicatorId) => {
     setActiveIndicators((prev) => {
-      if (id === 'CANDLES' || id === 'PRICE_15M') {
-        return toggleExclusiveChartStyle(prev);
-      }
-      return prev.includes(id)
-        ? prev.filter((item) => item !== id)
-        : [...prev, id];
+      const next =
+        id === 'CANDLES' || id === 'PRICE_15M'
+          ? toggleExclusiveChartStyle(prev)
+          : prev.includes(id)
+            ? prev.filter((item) => item !== id)
+            : [...prev, id];
+      onActiveIndicatorsChange?.(next);
+      return next;
     });
   };
 
@@ -564,6 +572,19 @@ export function ChartContainer({
     bbLowerSeries.applyOptions?.({ visible: showBb20 });
   }, [activeIndicators]);
 
+  useEffect(() => {
+    const normalized = normalizeExclusiveChartStyle(defaultIndicators);
+    setActiveIndicators((prev) => {
+      if (
+        prev.length === normalized.length &&
+        prev.every((val, idx) => val === normalized[idx])
+      ) {
+        return prev;
+      }
+      return normalized;
+    });
+  }, [defaultIndicators]);
+
   // Unified projection memo: computes 15-minute price line SVG coordinates
   // and hover candidate points (Priority 1: 15m line points when visible; Priority 2: daily close prices when hidden)
   const { pricePolylinePoints } = useMemo(() => {
@@ -862,20 +883,24 @@ export function ChartContainer({
       />
 
       {/* Watermark badge */}
-      <div className="pointer-events-none absolute top-4 left-4 z-10 flex items-center gap-2 rounded-md border border-slate-800/80 bg-slate-900/75 px-3 py-1.5 backdrop-blur-sm">
-        <span className="font-mono text-sm font-bold tracking-wider text-slate-100">
-          {ticker}
-        </span>
-        <span className="text-xs text-slate-400">
-          {candles.length} bars
-        </span>
-      </div>
+      {showWatermark && (
+        <div className="pointer-events-none absolute top-4 left-4 z-10 flex items-center gap-2 rounded-md border border-slate-800/80 bg-slate-900/75 px-3 py-1.5 backdrop-blur-sm">
+          <span className="font-mono text-sm font-bold tracking-wider text-slate-100">
+            {ticker}
+          </span>
+          <span className="text-xs text-slate-400">
+            {candles.length} bars
+          </span>
+        </div>
+      )}
 
       {/* Technical Indicators Pill Toolbar & Live Readout */}
       <IndicatorToolbar
         activeIndicators={activeIndicators}
         onToggleIndicator={handleToggleIndicator}
         summary={computedIndicators.summary}
+        collapsibleSecondary={minimalistIndicators}
+        compactTopPosition={!showWatermark}
       />
 
       {/* 15-Minute Intraday Actual Price Line Layer */}

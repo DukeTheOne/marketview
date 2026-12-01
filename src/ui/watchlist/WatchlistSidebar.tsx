@@ -185,10 +185,16 @@ export function WatchlistSidebar({
     <aside className="flex h-full w-80 shrink-0 flex-col border-r border-slate-800 bg-slate-900/70">
       {/* Watchlist Selector Header */}
       <div className="border-b border-slate-800 p-3">
-        <div className="mb-2 flex items-center justify-between">
+        <div className={`${watchlists.length > 1 ? 'mb-2' : ''} flex items-center justify-between`}>
           <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
             <ListFilter className="h-3.5 w-3.5 text-emerald-400" />
-            <span>Watchlists ({watchlists.length})</span>
+            <span data-testid={watchlists.length <= 1 ? 'watchlist-inline-title' : undefined}>
+              {watchlists.length > 1
+                ? `Watchlists (${watchlists.length})`
+                : activeWatchlist
+                  ? `${activeWatchlist.name} (${activeWatchlist.tickers.length})`
+                  : 'Watchlist'}
+            </span>
           </div>
 
           <div className="flex items-center gap-1">
@@ -231,18 +237,21 @@ export function WatchlistSidebar({
         </div>
 
         {/* Watchlist Dropdown */}
-        <select
-          aria-label="Select Watchlist"
-          value={activeWatchlist?.id ?? ''}
-          onChange={(e) => onSelectWatchlist(e.target.value)}
-          className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-100 focus:border-emerald-500 focus:outline-none"
-        >
-          {watchlists.map((wl) => (
-            <option key={wl.id} value={wl.id}>
-              {wl.name} ({wl.tickers.length})
-            </option>
-          ))}
-        </select>
+        {watchlists.length > 1 && (
+          <select
+            data-testid="watchlist-select"
+            aria-label="Select Watchlist"
+            value={activeWatchlist?.id ?? ''}
+            onChange={(e) => onSelectWatchlist(e.target.value)}
+            className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-100 focus:border-emerald-500 focus:outline-none"
+          >
+            {watchlists.map((wl) => (
+              <option key={wl.id} value={wl.id}>
+                {wl.name} ({wl.tickers.length})
+              </option>
+            ))}
+          </select>
+        )}
 
         {/* Inline Create Watchlist Form */}
         {isCreatingList && (
@@ -400,11 +409,11 @@ export function WatchlistSidebar({
                       </span>
                     )}
                 </div>
-                <span className="font-mono text-[11px] text-slate-500">
-                  {quote
-                    ? `O ${quote.open.toFixed(2)} · PC ${quote.previousClose.toFixed(2)}`
-                    : 'Fetching quote...'}
-                </span>
+                {!quote && (
+                  <span className="font-mono text-[11px] text-slate-500">
+                    Loading...
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
