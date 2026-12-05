@@ -8,6 +8,7 @@ import {
   Cloud,
   CloudOff,
   Database,
+  Landmark,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -61,6 +62,10 @@ export interface TopHeaderBarProps {
   // Split Panel Toggle props (Milestone 19)
   isSplitPanelOpen?: boolean;
   onToggleSplitPanel?: () => void;
+
+  // Macro Economy & Info Hub props (Milestone 22)
+  onToggleMacroView?: () => void;
+  onExitMacroToChart?: () => void;
 
   // Minimalist feature visibility toggles
   showJournal?: boolean;
@@ -136,6 +141,8 @@ export function TopHeaderBar({
   onToggleJournal,
   isSplitPanelOpen = false,
   onToggleSplitPanel,
+  onToggleMacroView,
+  onExitMacroToChart,
   showJournal = true,
   showAlerts = true,
   showLivePollToggle = true,
@@ -262,6 +269,8 @@ export function TopHeaderBar({
     lastTriggeredAlertIds.includes(a.id)
   );
   const isLivePolling = pollIntervalSec > 0;
+  const isMacroActive = activeViewMode === 'macro';
+  const isInfoActive = isSplitPanelOpen && !isMacroActive;
 
   return (
     <>
@@ -311,29 +320,61 @@ export function TopHeaderBar({
           <div className="h-6 w-px bg-slate-800" />
 
           {/* Active Ticker Quote Summary */}
-          <div className="flex items-baseline gap-3">
-            <span className="font-mono text-lg font-bold text-white">
-              {activeTicker}
-            </span>
-            {quote ? (
-              <div className="flex items-baseline gap-2">
-                <span className="font-mono text-base font-semibold text-slate-100">
-                  ${quote.price.toFixed(2)}
-                </span>
-                <span
-                  className={`font-mono text-xs font-semibold ${
-                    isPositive ? 'text-emerald-400' : 'text-rose-400'
-                  }`}
-                >
-                  {isPositive ? '+' : ''}
-                  {quote.change.toFixed(2)} ({isPositive ? '+' : ''}
-                  {quote.changePercent.toFixed(2)}%)
-                </span>
-              </div>
-            ) : (
-              <span className="text-xs text-slate-500">Loading quote...</span>
-            )}
-          </div>
+          {activeViewMode === 'macro' && onExitMacroToChart ? (
+            <button
+              type="button"
+              data-testid="header-ticker-exit-macro-btn"
+              onClick={onExitMacroToChart}
+              title={`Return to ${activeTicker} chart`}
+              className="flex items-baseline gap-3 rounded-lg px-1.5 py-0.5 transition hover:bg-slate-800/70 cursor-pointer"
+            >
+              <span className="font-mono text-lg font-bold text-white">
+                {activeTicker}
+              </span>
+              {quote ? (
+                <div className="flex items-baseline gap-2">
+                  <span className="font-mono text-base font-semibold text-slate-100">
+                    ${quote.price.toFixed(2)}
+                  </span>
+                  <span
+                    className={`font-mono text-xs font-semibold ${
+                      isPositive ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {isPositive ? '+' : ''}
+                    {quote.change.toFixed(2)} ({isPositive ? '+' : ''}
+                    {quote.changePercent.toFixed(2)}%)
+                  </span>
+                </div>
+              ) : (
+                <span className="text-xs text-slate-500">Loading quote...</span>
+              )}
+            </button>
+          ) : (
+            <div className="flex items-baseline gap-3">
+              <span className="font-mono text-lg font-bold text-white">
+                {activeTicker}
+              </span>
+              {quote ? (
+                <div className="flex items-baseline gap-2">
+                  <span className="font-mono text-base font-semibold text-slate-100">
+                    ${quote.price.toFixed(2)}
+                  </span>
+                  <span
+                    className={`font-mono text-xs font-semibold ${
+                      isPositive ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {isPositive ? '+' : ''}
+                    {quote.change.toFixed(2)} ({isPositive ? '+' : ''}
+                    {quote.changePercent.toFixed(2)}%)
+                  </span>
+                </div>
+              ) : (
+                <span className="text-xs text-slate-500">Loading quote...</span>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Timeframe Switcher, Data Source Switcher, Manual Refresh & Shortcuts */}
@@ -365,21 +406,40 @@ export function TopHeaderBar({
             })}
           </div>
 
+          {/* Macro Economy & Info Hub Toggle */}
+          {(onToggleMacroView || isMacroActive) && (
+            <button
+              type="button"
+              data-testid="toggle-macro-view-btn"
+              aria-pressed={isMacroActive}
+              onClick={onToggleMacroView}
+              title="Macro Economy & Info Hub (m)"
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold transition ${
+                isMacroActive
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              <Landmark className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Macro</span>
+            </button>
+          )}
+
           {/* Stock Info Split Panel Toggle */}
           {onToggleSplitPanel && (
             <button
               type="button"
               data-testid="toggle-split-panel-btn"
-              aria-pressed={isSplitPanelOpen}
+              aria-pressed={isInfoActive}
               onClick={onToggleSplitPanel}
               title="Toggle Stock Info Split Panel (i)"
               className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold transition ${
-                isSplitPanelOpen
+                isInfoActive
                   ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
                   : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700 hover:text-white'
               }`}
             >
-              {isSplitPanelOpen ? (
+              {isInfoActive ? (
                 <PanelRightClose className="h-3.5 w-3.5 text-emerald-400" />
               ) : (
                 <PanelRightOpen className="h-3.5 w-3.5" />

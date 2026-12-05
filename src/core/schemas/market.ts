@@ -189,9 +189,10 @@ export type TickerSearchResult = z.infer<typeof TickerSearchResultSchema>;
 /**
  * Workspace view mode:
  * - 'historical': Full-width multi-day candlestick/price chart (1W, 1M, 3M, 6M, 1Y)
- * - 'daily_1d': 50/50 split view with Latest Trading Day chart on the left and Daily Report space on the right
+ * - 'daily_1d': Dedicated Latest Trading Day chart view
+ * - 'macro': Full-canvas Macro Economy & Info Hub view (replaces stock chart)
  */
-export const WorkspaceViewModeSchema = z.enum(['historical', 'daily_1d']);
+export const WorkspaceViewModeSchema = z.enum(['historical', 'daily_1d', 'macro']);
 export type WorkspaceViewMode = z.infer<typeof WorkspaceViewModeSchema>;
 
 /**

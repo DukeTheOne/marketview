@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { ALLOWED_FRED_SERIES_IDS } from './src/core/schemas/macro';
 
 /**
  * Clean server-side middleware for `/api/yahoo/*` that:
@@ -117,9 +118,145 @@ function yahooFinanceApiPlugin(): Plugin {
   };
 }
 
+/**
+ * Clean server-side middleware for `/api/macro/fred?id=<SERIES_ID>`:
+ * 1. Validates requested series ID against ALLOWED_FRED_SERIES_IDS (no open proxy).
+ * 2. Caches CSV responses for 1 hour (3_600_000 ms) with in-flight deduplication.
+ * 3. Serves stale cached CSV on transient upstream errors (`X-MarketView-Cache: STALE`).
+ */
+function fredMacroApiPlugin(): Plugin {
+  const MACRO_TTL_MS = 3_600_000;
+  const cache = new Map<string, { body: string; expiresAt: number }>();
+  const inFlight = new Map<string, Promise<string>>();
+
+  async function fetchFromFred(seriesId: string): Promise<string> {
+    const res = await fetch(
+      `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(
+        seriesId
+      )}`,
+      {
+        headers: {
+          'User-Agent': 'curl/8.5.0',
+          Accept: '*/*',
+        },
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`FRED upstream returned HTTP ${res.status}`);
+    }
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const body = await res.text();
+    if (contentType.includes('text/html') || body.trimStart().startsWith('<')) {
+      throw new Error('FRED upstream returned unexpected HTML response');
+    }
+    return body;
+  }
+
+  const middleware = async (
+    req: { url?: string; method?: string },
+    res: {
+      statusCode: number;
+      setHeader(name: string, value: string): void;
+      end(body: string): void;
+    },
+    next: () => void
+  ) => {
+    if (!req.url || !req.url.startsWith('/api/macro/')) {
+      next();
+      return;
+    }
+
+    const parsed = new URL(req.url, 'http://localhost');
+    if (parsed.pathname !== '/api/macro/fred') {
+      res.statusCode = 400;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ error: 'Unsupported FRED series id' }));
+      return;
+    }
+
+    const seriesId = (parsed.searchParams.get('id') || '').trim();
+    if (!ALLOWED_FRED_SERIES_IDS.has(seriesId)) {
+      res.statusCode = 400;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ error: 'Unsupported FRED series id' }));
+      return;
+    }
+
+    const now = Date.now();
+    const existing = cache.get(seriesId);
+    if (existing && existing.expiresAt > now) {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Cache-Control',
+        's-maxage=3600, stale-while-revalidate=86400'
+      );
+      res.setHeader('X-MarketView-Cache', 'HIT');
+      res.end(existing.body);
+      return;
+    }
+
+    let promise = inFlight.get(seriesId);
+    if (!promise) {
+      promise = fetchFromFred(seriesId).finally(() => {
+        inFlight.delete(seriesId);
+      });
+      inFlight.set(seriesId, promise);
+    }
+
+    try {
+      const body = await promise;
+      cache.set(seriesId, { body, expiresAt: Date.now() + MACRO_TTL_MS });
+
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Cache-Control',
+        's-maxage=3600, stale-while-revalidate=86400'
+      );
+      res.setHeader('X-MarketView-Cache', 'MISS');
+      res.end(body);
+    } catch (err) {
+      if (existing) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader(
+          'Cache-Control',
+          's-maxage=3600, stale-while-revalidate=86400'
+        );
+        res.setHeader('X-MarketView-Cache', 'STALE');
+        res.end(existing.body);
+        return;
+      }
+      res.statusCode = 502;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(
+        JSON.stringify({
+          error: err instanceof Error ? err.message : 'FRED upstream error',
+        })
+      );
+    }
+  };
+
+  return {
+    name: 'marketview-fred-macro-api',
+    configureServer(server) {
+      server.middlewares.use(middleware);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(middleware);
+    },
+  };
+}
+
 export default defineConfig({
   base: process.env.VITE_BASE_PATH || '/',
-  plugins: [react(), tailwindcss(), yahooFinanceApiPlugin()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    yahooFinanceApiPlugin(),
+    fredMacroApiPlugin(),
+  ],
   build: {
     rollupOptions: {
       output: {

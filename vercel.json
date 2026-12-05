@@ -5,6 +5,10 @@
       "destination": "/api/yahoo.mjs?path=$1"
     },
     {
+      "source": "/api/macro/(.*)",
+      "destination": "/api/macro.mjs?path=$1"
+    },
+    {
       "source": "/((?!api/|assets/|icon\\.svg|manifest\\.webmanifest).*)",
       "destination": "/index.html"
     }

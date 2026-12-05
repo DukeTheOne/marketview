@@ -13,6 +13,22 @@ export const YAHOO_USER_AGENT =
 
 export const QUOTE_TTL_MS = 10_000;
 export const CANDLE_TTL_MS = 45_000;
+export const MACRO_TTL_MS = 3_600_000;
+
+export const ALLOWED_FRED_SERIES_IDS = new Set([
+  'CPIAUCSL',
+  'PCEPILFE',
+  'PPIFIS',
+  'UNRATE',
+  'PAYEMS',
+  'ICSA',
+  'FEDFUNDS',
+  'DGS10',
+  'T10Y2Y',
+  'A191RL1Q225SBEA',
+  'RSAFS',
+  'UMCSENT',
+]);
 
 export const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -43,6 +59,29 @@ export function rewriteYahooProxyPath(rawUrl) {
     return '/';
   }
   return stripped.startsWith('/') ? stripped : `/${stripped}`;
+}
+
+/**
+ * Checks whether an incoming URL targets `/api/macro`.
+ * Returns parsed seriesId (or empty string if invalid) when targeting `/api/macro`,
+ * or `null` if the request does not target `/api/macro`.
+ *
+ * @param {string} rawUrl
+ * @returns {{ valid: boolean; seriesId: string | null } | null}
+ */
+export function parseMacroProxyRequest(rawUrl) {
+  if (!rawUrl || !rawUrl.startsWith('/api/macro')) {
+    return null;
+  }
+  const parsed = new URL(rawUrl, 'http://localhost');
+  if (parsed.pathname !== '/api/macro/fred') {
+    return { valid: false, seriesId: null };
+  }
+  const seriesId = (parsed.searchParams.get('id') || '').trim();
+  if (!ALLOWED_FRED_SERIES_IDS.has(seriesId)) {
+    return { valid: false, seriesId: null };
+  }
+  return { valid: true, seriesId };
 }
 
 /**
@@ -85,6 +124,12 @@ export function createMarketViewServer(options = {}) {
   const responseCache = new Map();
   /** @type {Map<string, Promise<{ body: string; status: number; contentType: string }>>} */
   const inFlightRequests = new Map();
+
+  /** @type {Map<string, { body: string; timestamp: number }>} */
+  const macroCache = new Map();
+  /** @type {Map<string, Promise<string>>} */
+  const macroInFlight = new Map();
+  const macroTtlMs = Number(options.macroTtlMs ?? MACRO_TTL_MS);
 
   async function fetchFromYahooUpstream(upstreamPath) {
     let lastError = null;
@@ -187,6 +232,94 @@ export function createMarketViewServer(options = {}) {
     }
   }
 
+  async function fetchFromFredUpstream(seriesId) {
+    const targetUrl = `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(seriesId)}`;
+    const response = await fetchImpl(targetUrl, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'curl/8.5.0',
+        Accept: '*/*',
+      },
+    });
+    if (!response.ok) {
+      throw new Error(`FRED upstream returned HTTP ${response.status}`);
+    }
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    const body = await response.text();
+    if (contentType.includes('text/html') || body.trimStart().startsWith('<')) {
+      throw new Error('FRED upstream returned unexpected HTML response');
+    }
+    return body;
+  }
+
+  async function handleMacroProxy(req, res, macroRequest) {
+    if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Method Not Allowed' }));
+      return;
+    }
+
+    if (!macroRequest.valid || !macroRequest.seriesId) {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Unsupported FRED series id' }));
+      return;
+    }
+
+    const seriesId = macroRequest.seriesId;
+    const now = Date.now();
+    const cached = macroCache.get(seriesId);
+    if (cached && now - cached.timestamp < macroTtlMs) {
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Cache-Control': 's-maxage=3600, stale-while-revalidate=86400',
+        'X-MarketView-Cache': 'HIT',
+      });
+      res.end(cached.body);
+      return;
+    }
+
+    let requestPromise = macroInFlight.get(seriesId);
+    if (!requestPromise) {
+      requestPromise = fetchFromFredUpstream(seriesId).finally(() => {
+        macroInFlight.delete(seriesId);
+      });
+      macroInFlight.set(seriesId, requestPromise);
+    }
+
+    try {
+      const body = await requestPromise;
+      macroCache.set(seriesId, {
+        body,
+        timestamp: Date.now(),
+      });
+
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Cache-Control': 's-maxage=3600, stale-while-revalidate=86400',
+        'X-MarketView-Cache': 'MISS',
+      });
+      res.end(body);
+    } catch (err) {
+      if (cached) {
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Cache-Control': 's-maxage=3600, stale-while-revalidate=86400',
+          'X-MarketView-Cache': 'STALE',
+        });
+        res.end(cached.body);
+        return;
+      }
+
+      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          error: 'FRED upstream unavailable',
+          message: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    }
+  }
+
   async function handleStaticOrSpa(req, res) {
     const parsedUrl = new URL(req.url || '/', 'http://localhost');
     const decodedPathname = decodeURIComponent(parsedUrl.pathname);
@@ -234,6 +367,13 @@ export function createMarketViewServer(options = {}) {
 
   const server = http.createServer(async (req, res) => {
     const rawUrl = req.url || '/';
+    const macroRequest = parseMacroProxyRequest(rawUrl);
+
+    if (macroRequest !== null) {
+      await handleMacroProxy(req, res, macroRequest);
+      return;
+    }
+
     const upstreamYahooPath = rewriteYahooProxyPath(rawUrl);
 
     if (upstreamYahooPath !== null) {
@@ -248,7 +388,11 @@ export function createMarketViewServer(options = {}) {
     distDir,
     port,
     rewriteYahooProxyPath,
-    clearCache: () => responseCache.clear(),
+    parseMacroProxyRequest,
+    clearCache: () => {
+      responseCache.clear();
+      macroCache.clear();
+    },
   });
 
   return server;

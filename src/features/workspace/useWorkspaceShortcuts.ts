@@ -15,6 +15,8 @@ export interface UseWorkspaceShortcutsParams {
   onToggleSplitPanel: () => void;
   onSelectDaily1D: () => void;
   onSelectHistoricalTimeframe: (timeframe: Timeframe) => void;
+  onToggleMacroView?: () => void;
+  onExitMacroView?: () => void;
 }
 
 const TIMEFRAME_SHORTCUT_MAP: Record<string, Timeframe> = {
@@ -34,6 +36,8 @@ export function useWorkspaceShortcuts({
   onToggleSplitPanel,
   onSelectDaily1D,
   onSelectHistoricalTimeframe,
+  onToggleMacroView,
+  onExitMacroView,
 }: UseWorkspaceShortcutsParams): void {
   useEffect(() => {
     if (typeof globalThis.addEventListener !== 'function') {
@@ -51,6 +55,9 @@ export function useWorkspaceShortcuts({
       if (e.key === 'Escape') {
         annotationStore.getState().setActiveTool(null);
         annotationStore.getState().selectAnnotation(null);
+        if (activeViewMode === 'macro') {
+          onExitMacroView?.();
+        }
         return;
       }
 
@@ -101,8 +108,14 @@ export function useWorkspaceShortcuts({
         return;
       }
 
+      if (keyLower === 'm') {
+        e.preventDefault();
+        onToggleMacroView?.();
+        return;
+      }
+
       if (keyLower === 's') {
-        if (activeViewMode === 'daily_1d') {
+        if (activeViewMode === 'daily_1d' || activeViewMode === 'macro') {
           return;
         }
         e.preventDefault();
@@ -114,7 +127,7 @@ export function useWorkspaceShortcuts({
       }
 
       if (keyLower === 't') {
-        if (activeViewMode === 'daily_1d') {
+        if (activeViewMode === 'daily_1d' || activeViewMode === 'macro') {
           return;
         }
         e.preventDefault();
@@ -147,5 +160,7 @@ export function useWorkspaceShortcuts({
     onToggleSplitPanel,
     onSelectDaily1D,
     onSelectHistoricalTimeframe,
+    onToggleMacroView,
+    onExitMacroView,
   ]);
 }
