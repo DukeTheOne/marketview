@@ -106,6 +106,26 @@ export function ChartContainer({
   const isDraggingChartRef = useRef<boolean>(false);
   const [isDraggingChart, setIsDraggingChart] = useState<boolean>(false);
 
+  // Additional refs placed strictly AFTER existing refs[0..17] & stateSpies[0..4] to preserve hook-index invariants
+  const rafViewportIdRef = useRef<number | null>(null);
+  const areHoverCandidatesSortedRef = useRef<boolean>(false);
+  const activeIndicatorsRef = useRef<IndicatorId[]>(activeIndicators);
+  activeIndicatorsRef.current = activeIndicators;
+
+  const scheduleViewportRevision = () => {
+    if (typeof requestAnimationFrame === 'function') {
+      if (rafViewportIdRef.current !== null) {
+        return;
+      }
+      rafViewportIdRef.current = requestAnimationFrame(() => {
+        rafViewportIdRef.current = null;
+        setViewportRevision((rev) => rev + 1);
+      });
+      return;
+    }
+    setViewportRevision((rev) => rev + 1);
+  };
+
   const sortedCandles = useMemo(
     () => [...candles].sort((a, b) => a.timestamp - b.timestamp),
     [candles]
@@ -116,22 +136,23 @@ export function ChartContainer({
     [sortedCandles]
   );
 
+  const showPrice15m = activeIndicators.includes('PRICE_15M');
   const intradayPricePoints = useMemo(
-    () => buildIntradayPricePoints(sortedCandles, intradayCandles),
-    [sortedCandles, intradayCandles]
+    () => (showPrice15m ? buildIntradayPricePoints(sortedCandles, intradayCandles) : []),
+    [showPrice15m, sortedCandles, intradayCandles]
   );
 
   const handleToggleIndicator = (id: IndicatorId) => {
-    setActiveIndicators((prev) => {
-      const next =
-        id === 'CANDLES' || id === 'PRICE_15M'
-          ? toggleExclusiveChartStyle(prev)
-          : prev.includes(id)
-            ? prev.filter((item) => item !== id)
-            : [...prev, id];
-      onActiveIndicatorsChange?.(next);
-      return next;
-    });
+    const prev = activeIndicatorsRef.current;
+    const next =
+      id === 'CANDLES' || id === 'PRICE_15M'
+        ? toggleExclusiveChartStyle(prev)
+        : prev.includes(id)
+          ? prev.filter((item) => item !== id)
+          : [...prev, id];
+    activeIndicatorsRef.current = next;
+    setActiveIndicators(next);
+    onActiveIndicatorsChange?.(next);
   };
 
   useEffect(() => {
@@ -274,7 +295,7 @@ export function ChartContainer({
           };
         }
       }
-      setViewportRevision((rev) => rev + 1);
+      scheduleViewportRevision();
     };
 
     chart.timeScale().subscribeVisibleLogicalRangeChange(bumpRevision);
@@ -296,6 +317,10 @@ export function ChartContainer({
     resizeObserver.observe(container);
 
     return () => {
+      if (rafViewportIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafViewportIdRef.current);
+        rafViewportIdRef.current = null;
+      }
       resizeObserver.disconnect();
       chart.remove();
       chartApiRef.current = null;
@@ -307,6 +332,13 @@ export function ChartContainer({
       bbUpperSeriesRef.current = null;
       bbLowerSeriesRef.current = null;
       lastFittedSeriesKeyRef.current = '';
+      // Reset viewport-tracking refs alongside chart teardown so React StrictMode
+      // remounts (e.g. 1D -> 3M with cached candles) re-apply initial focus range.
+      viewingLogicalRangeRef.current = null;
+      sortedCandlesLengthRef.current = 0;
+      lastAppliedTickerRef.current = '';
+      lastAppliedFocusRevisionRef.current = -1;
+      isApplyingProgrammaticRangeRef.current = false;
     };
   }, []);
 
@@ -596,6 +628,7 @@ export function ChartContainer({
       sortedCandles.length === 0
     ) {
       hoverCandidatesRef.current = [];
+      areHoverCandidatesSortedRef.current = false;
       return { pricePolylinePoints: '' };
     }
 
@@ -612,7 +645,9 @@ export function ChartContainer({
     }
 
     if (dailyXByTimestamp.size === 0) {
-      return { pricePolylinePoints: '', hoverCandidates: [] as ProjectedHoverPoint[] };
+      hoverCandidatesRef.current = [];
+      areHoverCandidatesSortedRef.current = false;
+      return { pricePolylinePoints: '' };
     }
 
     const barSpacingByTimestamp = new Map<number, number>();
@@ -641,9 +676,10 @@ export function ChartContainer({
       );
     }
 
-    const showPrice15m = activeIndicators.includes('PRICE_15M');
     const svgCoords: string[] = [];
     const candidates: ProjectedHoverPoint[] = [];
+    let isMonotonic = true;
+    let prevCandX = -Infinity;
 
     if (showPrice15m && intradayPricePoints.length >= 2) {
       for (const pt of intradayPricePoints) {
@@ -659,9 +695,16 @@ export function ChartContainer({
         if (x >= -60 && x <= dimensions.width + 60) {
           svgCoords.push(`${x.toFixed(1)},${y.toFixed(1)}`);
           if (x >= 0 && x <= dimensions.width) {
+            const roundedX = Math.round(x * 10) / 10;
+            const roundedY = Math.round(y * 10) / 10;
+            if (!Number.isFinite(roundedX) || !Number.isFinite(roundedY) || roundedX < prevCandX) {
+              isMonotonic = false;
+            } else {
+              prevCandX = roundedX;
+            }
             candidates.push({
-              x: Math.round(x * 10) / 10,
-              y: Math.round(y * 10) / 10,
+              x: roundedX,
+              y: roundedY,
               price: pt.price,
               timestamp: pt.timestamp,
               source: 'price_15m',
@@ -680,9 +723,16 @@ export function ChartContainer({
         const y = Number(yCoord);
 
         if (baseX >= 0 && baseX <= dimensions.width) {
+          const roundedX = Math.round(baseX * 10) / 10;
+          const roundedY = Math.round(y * 10) / 10;
+          if (!Number.isFinite(roundedX) || !Number.isFinite(roundedY) || roundedX < prevCandX) {
+            isMonotonic = false;
+          } else {
+            prevCandX = roundedX;
+          }
           candidates.push({
-            x: Math.round(baseX * 10) / 10,
-            y: Math.round(y * 10) / 10,
+            x: roundedX,
+            y: roundedY,
             price: c.close,
             timestamp: c.timestamp,
             source: 'daily_bar',
@@ -692,10 +742,12 @@ export function ChartContainer({
     }
 
     hoverCandidatesRef.current = candidates;
+    areHoverCandidatesSortedRef.current = isMonotonic;
     return {
       pricePolylinePoints: svgCoords.join(' '),
     };
   }, [
+    showPrice15m,
     activeIndicators,
     intradayPricePoints,
     sortedCandles,
@@ -703,87 +755,90 @@ export function ChartContainer({
     viewportRevision,
   ]);
 
-  const projector: CoordinateProjector = {
-    logicalToScreen(anchor: LogicalAnchor): ScreenPoint | null {
-      const chart = chartApiRef.current;
-      const series = candleSeriesRef.current;
-      if (!chart || !series) {
-        return null;
-      }
-      let x: number | null = chart
-        .timeScale()
-        .timeToCoordinate(anchor.timestamp as UTCTimestamp) as number | null;
-      const y = series.priceToCoordinate(anchor.price);
-      if (y === null) {
-        return null;
-      }
+  const projector: CoordinateProjector = useMemo(
+    () => ({
+      logicalToScreen(anchor: LogicalAnchor): ScreenPoint | null {
+        const chart = chartApiRef.current;
+        const series = candleSeriesRef.current;
+        if (!chart || !series) {
+          return null;
+        }
+        let x: number | null = chart
+          .timeScale()
+          .timeToCoordinate(anchor.timestamp as UTCTimestamp) as number | null;
+        const y = series.priceToCoordinate(anchor.price);
+        if (y === null) {
+          return null;
+        }
 
-      // If exact timestamp didn't hit a bar in Lightweight Charts (e.g. off-hour click, weekend, or timeframe mismatch),
-      // smoothly interpolate or snap to nearest candle so drawing lines and annotations are ALWAYS visible:
-      if (x === null && sortedCandles.length > 0) {
-        const timeScale = chart.timeScale();
-        const { left: leftCandle, right: rightCandle } = findSurroundingCandles(
-          sortedCandles,
-          anchor.timestamp
-        );
+        // If exact timestamp didn't hit a bar in Lightweight Charts (e.g. off-hour click, weekend, or timeframe mismatch),
+        // smoothly interpolate or snap to nearest candle so drawing lines and annotations are ALWAYS visible:
+        if (x === null && sortedCandles.length > 0) {
+          const timeScale = chart.timeScale();
+          const { left: leftCandle, right: rightCandle } = findSurroundingCandles(
+            sortedCandles,
+            anchor.timestamp
+          );
 
-        if (leftCandle && rightCandle) {
-          if (leftCandle === rightCandle || leftCandle.timestamp === rightCandle.timestamp) {
+          if (leftCandle && rightCandle) {
+            if (leftCandle === rightCandle || leftCandle.timestamp === rightCandle.timestamp) {
+              const coord = timeScale.timeToCoordinate(leftCandle.timestamp as UTCTimestamp);
+              x = coord !== null ? Number(coord) : null;
+            } else {
+              const x1 = timeScale.timeToCoordinate(leftCandle.timestamp as UTCTimestamp);
+              const x2 = timeScale.timeToCoordinate(rightCandle.timestamp as UTCTimestamp);
+              if (x1 !== null && x2 !== null) {
+                const fraction =
+                  (anchor.timestamp - leftCandle.timestamp) /
+                  (rightCandle.timestamp - leftCandle.timestamp);
+                x = Number(x1) + fraction * (Number(x2) - Number(x1));
+              }
+            }
+          } else if (leftCandle) {
             const coord = timeScale.timeToCoordinate(leftCandle.timestamp as UTCTimestamp);
             x = coord !== null ? Number(coord) : null;
-          } else {
-            const x1 = timeScale.timeToCoordinate(leftCandle.timestamp as UTCTimestamp);
-            const x2 = timeScale.timeToCoordinate(rightCandle.timestamp as UTCTimestamp);
-            if (x1 !== null && x2 !== null) {
-              const fraction =
-                (anchor.timestamp - leftCandle.timestamp) /
-                (rightCandle.timestamp - leftCandle.timestamp);
-              x = Number(x1) + fraction * (Number(x2) - Number(x1));
-            }
+          } else if (rightCandle) {
+            const coord = timeScale.timeToCoordinate(rightCandle.timestamp as UTCTimestamp);
+            x = coord !== null ? Number(coord) : null;
           }
-        } else if (leftCandle) {
-          const coord = timeScale.timeToCoordinate(leftCandle.timestamp as UTCTimestamp);
-          x = coord !== null ? Number(coord) : null;
-        } else if (rightCandle) {
-          const coord = timeScale.timeToCoordinate(rightCandle.timestamp as UTCTimestamp);
-          x = coord !== null ? Number(coord) : null;
         }
-      }
 
-      if (x === null) {
-        return null;
-      }
-      return { x, y: Number(y) };
-    },
+        if (x === null) {
+          return null;
+        }
+        return { x, y: Number(y) };
+      },
 
-    screenToLogical(point: ScreenPoint): LogicalAnchor | null {
-      const chart = chartApiRef.current;
-      const series = candleSeriesRef.current;
-      if (!chart || !series) {
-        return null;
-      }
-      const rawTime = chart.timeScale().coordinateToTime(point.x);
-      const rawPrice = series.coordinateToPrice(point.y);
-      if (rawTime === null || rawPrice === null || typeof rawTime !== 'number') {
-        return null;
-      }
-      const roundedPrice = Math.round(Number(rawPrice) * 100) / 100;
-      if (roundedPrice <= 0) {
-        return null;
-      }
-      return {
-        timestamp: Math.floor(rawTime),
-        price: roundedPrice,
-      };
-    },
+      screenToLogical(point: ScreenPoint): LogicalAnchor | null {
+        const chart = chartApiRef.current;
+        const series = candleSeriesRef.current;
+        if (!chart || !series) {
+          return null;
+        }
+        const rawTime = chart.timeScale().coordinateToTime(point.x);
+        const rawPrice = series.coordinateToPrice(point.y);
+        if (rawTime === null || rawPrice === null || typeof rawTime !== 'number') {
+          return null;
+        }
+        const roundedPrice = Math.round(Number(rawPrice) * 100) / 100;
+        if (roundedPrice <= 0) {
+          return null;
+        }
+        return {
+          timestamp: Math.floor(rawTime),
+          price: roundedPrice,
+        };
+      },
 
-    priceToCoordinate(price: number): number | null {
-      const series = candleSeriesRef.current;
-      if (!series) return null;
-      const y = series.priceToCoordinate(price);
-      return y !== null ? Number(y) : null;
-    },
-  };
+      priceToCoordinate(price: number): number | null {
+        const series = candleSeriesRef.current;
+        if (!series) return null;
+        const y = series.priceToCoordinate(price);
+        return y !== null ? Number(y) : null;
+      },
+    }),
+    [sortedCandles]
+  );
 
   return (
     <div
@@ -829,7 +884,7 @@ export function ChartContainer({
           if (Math.abs(moveEvent.clientY - startY) >= 3) {
             hasPannedVertically = true;
           }
-          setViewportRevision((rev) => rev + 1);
+          scheduleViewportRevision();
         };
 
         const handleWindowMouseUp = () => {
@@ -852,7 +907,12 @@ export function ChartContainer({
       onMouseMove={(e) => {
         const rect = e.currentTarget.getBoundingClientRect();
         const cursorX = e.clientX - rect.left;
-        const nearest = findNearestHoverPoint(cursorX, hoverCandidatesRef.current);
+        const nearest = findNearestHoverPoint(
+          cursorX,
+          hoverCandidatesRef.current,
+          120,
+          areHoverCandidatesSortedRef.current
+        );
         const prev = activeHoverPointRef.current;
         const isSame =
           prev === nearest ||

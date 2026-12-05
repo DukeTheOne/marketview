@@ -82,6 +82,7 @@ function StickerAnnotationComponent({
 
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingMarkdownRef = useRef<string | null>(null);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
 
   const flushPendingMarkdown = () => {
     if (pendingMarkdownRef.current !== null) {
@@ -96,6 +97,7 @@ function StickerAnnotationComponent({
 
   useEffect(() => {
     return () => {
+      activeDragCleanupRef.current?.();
       flushPendingMarkdown();
     };
   }, []);
@@ -115,6 +117,7 @@ function StickerAnnotationComponent({
   const handleStartDrag = (e: ReactMouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
+    activeDragCleanupRef.current?.();
     isDraggingRef.current = true;
     hasMovedRef.current = false;
     dragAnchorRef.current = null;
@@ -170,11 +173,18 @@ function StickerAnnotationComponent({
       setDragAnchor(logical);
     };
 
-    const handleMouseUp = () => {
+    const cleanupListeners = () => {
       isDraggingRef.current = false;
       dragStartPointRef.current = null;
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      if (activeDragCleanupRef.current === cleanupListeners) {
+        activeDragCleanupRef.current = null;
+      }
+    };
+
+    const handleMouseUp = () => {
+      cleanupListeners();
       if (hasMovedRef.current && dragAnchorRef.current) {
         const baseAnchor = annotation.anchors[0];
         const isUnchanged =
@@ -190,6 +200,7 @@ function StickerAnnotationComponent({
       setDragAnchor(null);
     };
 
+    activeDragCleanupRef.current = cleanupListeners;
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
   };

@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Check,
   FolderPlus,
@@ -51,6 +51,8 @@ export function WatchlistSidebar({
     TickerSearchResult[]
   >([]);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const searchFormRef = useRef<HTMLFormElement | null>(null);
   const searchReqIdRef = useRef(0);
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -60,12 +62,40 @@ export function WatchlistSidebar({
   const [renameValue, setRenameValue] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (searchDebounceRef.current) {
+        clearTimeout(searchDebounceRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isDropdownOpen || typeof document === 'undefined') {
+      return;
+    }
+    const handleOutsideMouseDown = (e: MouseEvent) => {
+      if (
+        searchFormRef.current &&
+        !searchFormRef.current.contains(e.target as Node)
+      ) {
+        setIsDropdownOpen(false);
+        setHighlightedIndex(-1);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideMouseDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideMouseDown);
+    };
+  }, [isDropdownOpen]);
+
   const activeWatchlist =
     watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0];
 
   const handleTickerInputChange = (rawVal: string) => {
     const val = rawVal.toUpperCase();
     setTickerInput(val);
+    setHighlightedIndex(-1);
 
     if (searchDebounceRef.current) {
       clearTimeout(searchDebounceRef.current);
@@ -106,6 +136,7 @@ export function WatchlistSidebar({
     const isAlreadyInWatchlist = activeWatchlist.tickers.includes(item.ticker);
     searchReqIdRef.current += 1;
     setIsDropdownOpen(false);
+    setHighlightedIndex(-1);
     setInternalSearchResults([]);
     setTickerInput('');
     setErrorMsg(null);
@@ -294,6 +325,7 @@ export function WatchlistSidebar({
 
       {/* Add Ticker Input */}
       <form
+        ref={searchFormRef}
         onSubmit={handleAddTickerSubmit}
         className="relative border-b border-slate-800 p-3"
       >
@@ -306,6 +338,33 @@ export function WatchlistSidebar({
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 setIsDropdownOpen(false);
+                setHighlightedIndex(-1);
+                return;
+              }
+              if (e.key === 'ArrowDown' && showAutocompleteDropdown) {
+                e.preventDefault();
+                setHighlightedIndex(
+                  (prev) => (prev + 1) % effectiveSearchResults.length
+                );
+                return;
+              }
+              if (e.key === 'ArrowUp' && showAutocompleteDropdown) {
+                e.preventDefault();
+                setHighlightedIndex((prev) =>
+                  prev <= 0 ? effectiveSearchResults.length - 1 : prev - 1
+                );
+                return;
+              }
+              if (
+                e.key === 'Enter' &&
+                showAutocompleteDropdown &&
+                highlightedIndex >= 0
+              ) {
+                const selected = effectiveSearchResults[highlightedIndex];
+                if (selected) {
+                  e.preventDefault();
+                  void handleSelectSearchResult(selected);
+                }
               }
             }}
             placeholder="Add ticker (e.g. NVDA, NFLX)..."
@@ -326,17 +385,22 @@ export function WatchlistSidebar({
             data-testid="ticker-search-dropdown"
             className="absolute left-3 right-3 top-full z-30 mt-1 max-h-60 overflow-y-auto rounded-lg border border-slate-700 bg-slate-900 shadow-xl"
           >
-            {effectiveSearchResults.map((item) => {
+            {effectiveSearchResults.map((item, idx) => {
               const isAlreadyInWatchlist =
                 activeWatchlist?.tickers.includes(item.ticker) ?? false;
+              const isHighlighted = idx === highlightedIndex;
 
               return (
                 <button
                   key={item.ticker}
                   type="button"
                   data-testid={`ticker-search-option-${item.ticker}`}
+                  aria-selected={isHighlighted}
+                  onMouseEnter={() => setHighlightedIndex(idx)}
                   onClick={() => void handleSelectSearchResult(item)}
-                  className="flex w-full items-center justify-between gap-2 border-b border-slate-800/70 px-2.5 py-2 text-left transition last:border-b-0 hover:bg-slate-800"
+                  className={`flex w-full items-center justify-between gap-2 border-b border-slate-800/70 px-2.5 py-2 text-left transition last:border-b-0 ${
+                    isHighlighted ? 'bg-slate-800' : 'hover:bg-slate-800'
+                  }`}
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-xs font-bold text-emerald-400 ring-1 ring-emerald-500/30">

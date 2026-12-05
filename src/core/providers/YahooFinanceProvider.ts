@@ -96,9 +96,21 @@ function findLatestPositive(
   return undefined;
 }
 
+export const YAHOO_PROXY_TIMEOUT_MS = 5000;
+
 let localProxyDisabled = false;
 
-async function fetchWithTimeout(url: string, timeoutMs = 2000): Promise<Response> {
+/**
+ * Resets module-level static-host proxy detection state (for unit tests and manual retry).
+ */
+export function resetYahooProxyState(): void {
+  localProxyDisabled = false;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs = YAHOO_PROXY_TIMEOUT_MS
+): Promise<Response> {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -110,34 +122,30 @@ async function fetchWithTimeout(url: string, timeoutMs = 2000): Promise<Response
 
 /**
  * Default Yahoo fetcher that queries `/api/yahoo/*` (Vite dev proxy / Vercel serverless / Node).
- * If the endpoint is not available or returns an error (such as 404 or HTML fallback on static hosting),
- * it disables the local proxy path and fails fast so resilient fallbacks can activate without hanging.
+ * Permanently disables the local proxy path ONLY on static-host signatures (HTTP 404 or HTML fallback).
+ * Transient upstream/network errors (5xx, 429, timeouts) fail without locking out subsequent refreshes.
  */
 async function defaultStaticAwareYahooFetcher(url: string) {
   if (localProxyDisabled && url.startsWith('/api/yahoo/')) {
     throw new Error('Yahoo Finance local proxy (/api/yahoo) is disabled or unavailable.');
   }
 
-  try {
-    const res = await fetchWithTimeout(url, 2000);
-    const contentType = res.headers?.get?.('content-type') ?? '';
-    if (res.ok && !contentType.includes('text/html')) {
-      return res;
-    }
-    if (url.startsWith('/api/yahoo/')) {
-      localProxyDisabled = true;
-    }
-    throw new Error(
-      `Yahoo proxy request failed with HTTP ${res.status}${
-        contentType.includes('text/html') ? ' (HTML response received)' : ''
-      }`
-    );
-  } catch (err) {
-    if (url.startsWith('/api/yahoo/')) {
-      localProxyDisabled = true;
-    }
-    throw err;
+  const res = await fetchWithTimeout(url, YAHOO_PROXY_TIMEOUT_MS);
+  const contentType = (res.headers?.get?.('content-type') ?? '').toLowerCase();
+  if (res.ok && !contentType.includes('text/html')) {
+    return res;
   }
+  if (
+    url.startsWith('/api/yahoo/') &&
+    (res.status === 404 || contentType.includes('text/html'))
+  ) {
+    localProxyDisabled = true;
+  }
+  throw new Error(
+    `Yahoo proxy request failed with HTTP ${res.status}${
+      contentType.includes('text/html') ? ' (HTML response received)' : ''
+    }`
+  );
 }
 
 /**

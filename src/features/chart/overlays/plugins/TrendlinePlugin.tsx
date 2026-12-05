@@ -1,4 +1,4 @@
-import { useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   ArrowRight,
   Minus,
@@ -37,6 +37,13 @@ function TrendlineAnnotationComponent({
   const isDraggingLineRef = useRef<boolean>(false);
   const dragStartPointRef = useRef<{ x: number; y: number } | null>(null);
   const hasMovedRef = useRef<boolean>(false);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+    };
+  }, []);
 
   const effectiveAnchor1 = dragAnchors ? dragAnchors[0] : annotation.anchors[0];
   const effectiveAnchor2 = dragAnchors ? dragAnchors[1] : annotation.anchors[1];
@@ -79,6 +86,7 @@ function TrendlineAnnotationComponent({
     const anchor1 = annotation.anchors[1];
     if (!anchor0 || !anchor1) return;
 
+    activeDragCleanupRef.current?.();
     const initialAnchor = index === 0 ? anchor0 : anchor1;
 
     isDraggingHandleRef.current = index;
@@ -140,11 +148,18 @@ function TrendlineAnnotationComponent({
       setDragAnchors(nextAnchors);
     };
 
-    const handleMouseUp = () => {
+    const cleanupListeners = () => {
       isDraggingHandleRef.current = null;
       dragStartPointRef.current = null;
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      if (activeDragCleanupRef.current === cleanupListeners) {
+        activeDragCleanupRef.current = null;
+      }
+    };
+
+    const handleMouseUp = () => {
+      cleanupListeners();
 
       // Defense-in-depth: only commit onUpdate if moved and coordinates differ from annotation.anchors
       if (hasMovedRef.current && dragAnchorsRef.current) {
@@ -163,6 +178,7 @@ function TrendlineAnnotationComponent({
       setDragAnchors(null);
     };
 
+    activeDragCleanupRef.current = cleanupListeners;
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
   };
@@ -174,6 +190,7 @@ function TrendlineAnnotationComponent({
     const anchor1 = annotation.anchors[1];
     if (!anchor0 || !anchor1) return;
 
+    activeDragCleanupRef.current?.();
     const initialP1 = projector.logicalToScreen(anchor0) ?? { ...p1 };
     const initialP2 = projector.logicalToScreen(anchor1) ?? { ...p2 };
 
@@ -225,11 +242,18 @@ function TrendlineAnnotationComponent({
       }
     };
 
-    const handleMouseUp = () => {
+    const cleanupListeners = () => {
       isDraggingLineRef.current = false;
       dragStartPointRef.current = null;
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      if (activeDragCleanupRef.current === cleanupListeners) {
+        activeDragCleanupRef.current = null;
+      }
+    };
+
+    const handleMouseUp = () => {
+      cleanupListeners();
 
       // Defense-in-depth: only commit onUpdate if moved and coordinates differ from annotation.anchors
       if (hasMovedRef.current && dragAnchorsRef.current) {
@@ -248,6 +272,7 @@ function TrendlineAnnotationComponent({
       setDragAnchors(null);
     };
 
+    activeDragCleanupRef.current = cleanupListeners;
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
   };

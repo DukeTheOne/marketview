@@ -95,12 +95,14 @@ export interface TopHeaderBarProps {
 
   // Milestone 12 & 13: Zero-Cost Cloud Sync & Smart Auto-Sync
   showSync?: boolean;
+  minimalistMode?: boolean;
   cloudAuthSession?: CloudAuthSession | null;
   isSyncing?: boolean;
   cloudSyncError?: string | null;
   syncStatus?: CloudSyncStatus;
   isDirty?: boolean;
   workspaceBytes?: number;
+  getWorkspaceBytes?: () => number;
   entityCounts?: EntityCounts;
   userPreferences?: UserPreferences;
   initialSyncOpen?: boolean;
@@ -138,12 +140,14 @@ export function TopHeaderBar({
   showAlerts = true,
   showLivePollToggle = true,
   showSync = true,
+  minimalistMode = false,
   cloudAuthSession = null,
   isSyncing = false,
   cloudSyncError = null,
   syncStatus,
   isDirty = false,
   workspaceBytes = 0,
+  getWorkspaceBytes,
   entityCounts,
   userPreferences,
   initialSyncOpen = false,
@@ -189,6 +193,46 @@ export function TopHeaderBar({
       if (pulseTimerRef.current) {
         clearTimeout(pulseTimerRef.current);
       }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof globalThis.addEventListener !== 'function') {
+      return;
+    }
+    const handleGlobalPopoverKeys = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tagName = target?.tagName?.toLowerCase();
+      const isEditable =
+        tagName === 'input' ||
+        tagName === 'textarea' ||
+        tagName === 'select' ||
+        Boolean(target?.isContentEditable);
+
+      if (e.key === 'Escape') {
+        setIsAlertsOpen(false);
+        setIsProviderSettingsOpen(false);
+        setIsShortcutsOpen(false);
+        setIsSyncOpen(false);
+        return;
+      }
+
+      if (isEditable || e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setIsShortcutsOpen((prev) => !prev);
+        setIsAlertsOpen(false);
+        setIsProviderSettingsOpen(false);
+        setIsSyncOpen(false);
+      }
+    };
+
+    globalThis.addEventListener('keydown', handleGlobalPopoverKeys);
+    return () => {
+      globalThis.removeEventListener?.('keydown', handleGlobalPopoverKeys);
     };
   }, []);
 
@@ -593,6 +637,8 @@ export function TopHeaderBar({
                       authSession={cloudAuthSession}
                       preferences={userPreferences ?? DEFAULT_USER_PREFERENCES}
                       currentWorkspaceBytes={workspaceBytes}
+                      getWorkspaceBytes={getWorkspaceBytes}
+                      minimalistMode={minimalistMode}
                       entityCounts={
                         entityCounts ?? {
                           watchlists: 0,

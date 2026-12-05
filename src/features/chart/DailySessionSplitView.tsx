@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   buildTickerDetailedReport,
@@ -26,6 +26,13 @@ export interface StockDetailSplitPanelProps {
   quote?: TickerQuote;
   quotesByTicker?: Record<string, TickerQuote>;
   onClose?: () => void;
+  /**
+   * Minimalist mode (true in App.tsx, false by default for legacy tests):
+   * - Uses clamped desktop inspector width (lg:w-[400px] xl:w-[440px]) & mobile slide-over
+   * - Omits redundant 3rd Historical Range bar when <= 400 daily bars are loaded
+   * - Tags synthetic ETF breadth as "Est." and renders "—" for unquoted holdings
+   */
+  minimalistMode?: boolean;
 }
 
 /**
@@ -36,6 +43,24 @@ function formatTimeUtc(timestampSec: number): string {
   const hours = String(d.getUTCHours()).padStart(2, '0');
   const minutes = String(d.getUTCMinutes()).padStart(2, '0');
   return `${hours}:${minutes} UTC`;
+}
+
+/**
+ * Formats a Unix timestamp (seconds UTC) into readable local HH:MM in browser,
+ * falling back to deterministic UTC in Node/SSR environments.
+ */
+function formatTimeLocal(timestampSec: number): string {
+  if (typeof window === 'undefined') {
+    return formatTimeUtc(timestampSec);
+  }
+  try {
+    return new Date(timestampSec * 1000).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return formatTimeUtc(timestampSec);
+  }
 }
 
 /**
@@ -123,6 +148,7 @@ export function StockDetailSplitPanel({
   quote,
   quotesByTicker,
   onClose,
+  minimalistMode = false,
 }: StockDetailSplitPanelProps) {
   const report = useMemo(() => {
     return buildTickerDetailedReport(
@@ -134,11 +160,15 @@ export function StockDetailSplitPanel({
     );
   }, [ticker, dailyCandles, intradayCandles, quote, quotesByTicker]);
 
+  const panelWidthClass = minimalistMode
+    ? 'fixed inset-y-14 right-0 z-30 flex w-full max-w-md flex-col border-l border-slate-800/80 bg-slate-950 p-4 shadow-2xl overflow-y-auto space-y-4 lg:static lg:inset-auto lg:z-auto lg:h-full lg:w-[400px] xl:w-[440px] lg:max-w-none lg:shrink-0 lg:shadow-none sm:p-5'
+    : 'flex w-full lg:w-1/2 flex-col bg-slate-950 p-4 sm:p-5 overflow-y-auto space-y-4 h-full border-l border-slate-800/80';
+
   if (!report) {
     return (
       <aside
         data-testid="daily-1d-report-pane"
-        className="flex w-full lg:w-1/2 flex-col bg-slate-950 p-5 overflow-y-auto items-center justify-center text-slate-500 border-l border-slate-800/80"
+        className={`${panelWidthClass} items-center justify-center text-slate-500`}
       >
         <span className="font-mono text-xs">
           No detailed report data available for {ticker}
@@ -150,7 +180,7 @@ export function StockDetailSplitPanel({
   return (
     <aside
       data-testid="daily-1d-report-pane"
-      className="flex w-full lg:w-1/2 flex-col bg-slate-950 p-4 sm:p-5 overflow-y-auto space-y-4 h-full border-l border-slate-800/80"
+      className={panelWidthClass}
     >
       {/* Header: Instrument Name, Exchange, Type Badge & Optional Close */}
       <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
@@ -297,14 +327,16 @@ export function StockDetailSplitPanel({
               positionPercent={report.week52Range.positionPercent}
               distanceFromHighPercent={report.week52Range.distanceFromHighPercent}
             />
-            <UnifiedRangeRow
-              testId="daily-1d-report-history-high-card"
-              label="Historical Range"
-              low={report.historyRange.low}
-              high={report.historyHigh}
-              positionPercent={report.historyRange.positionPercent}
-              distanceFromHighPercent={report.historyRange.distanceFromHighPercent}
-            />
+            {(!minimalistMode || dailyCandles.length > 400) && (
+              <UnifiedRangeRow
+                testId="daily-1d-report-history-high-card"
+                label="Historical Range"
+                low={report.historyRange.low}
+                high={report.historyHigh}
+                positionPercent={report.historyRange.positionPercent}
+                distanceFromHighPercent={report.historyRange.distanceFromHighPercent}
+              />
+            )}
           </div>
         </div>
 
@@ -390,9 +422,19 @@ export function StockDetailSplitPanel({
                   {report.etfBreadth.indexLabel} ({report.etfBreadth.totalCount} stocks)
                 </p>
               </div>
-              <span className="rounded bg-cyan-500/10 border border-cyan-500/25 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
-                ETF Pulse
-              </span>
+              {minimalistMode && report.etfBreadth.isEstimated ? (
+                <span
+                  data-testid="daily-1d-etf-estimated-badge"
+                  title="Estimated from ETF session return when constituent feed is unavailable"
+                  className="rounded border border-slate-700/80 bg-slate-800/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-400"
+                >
+                  Est.
+                </span>
+              ) : (
+                <span className="rounded bg-cyan-500/10 border border-cyan-500/25 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+                  ETF Pulse
+                </span>
+              )}
             </div>
 
             {/* Counts of Up vs Down */}
@@ -467,16 +509,26 @@ export function StockDetailSplitPanel({
                         <span className="text-[10px] text-slate-400">
                           {h.weightPercent.toFixed(1)}% wt
                         </span>
-                        <span
-                          className={`rounded px-1.5 py-0.2 font-bold text-[10px] ${
-                            isUp
-                              ? 'bg-emerald-500/15 text-emerald-400'
-                              : 'bg-rose-500/15 text-rose-400'
-                          }`}
-                        >
-                          {isUp ? '+' : ''}
-                          {h.changePercent.toFixed(2)}%
-                        </span>
+                        {minimalistMode && h.isEstimated ? (
+                          <span
+                            data-testid={`etf-holding-unquoted-${h.ticker}`}
+                            title="Add ticker to active watchlist to view live % change"
+                            className="px-1.5 font-mono text-[10px] text-slate-500"
+                          >
+                            —
+                          </span>
+                        ) : (
+                          <span
+                            className={`rounded px-1.5 py-0.2 font-bold text-[10px] ${
+                              isUp
+                                ? 'bg-emerald-500/15 text-emerald-400'
+                                : 'bg-rose-500/15 text-rose-400'
+                            }`}
+                          >
+                            {isUp ? '+' : ''}
+                            {h.changePercent.toFixed(2)}%
+                          </span>
+                        )}
                       </div>
                     </div>
                   );
@@ -567,34 +619,50 @@ export function StockDetailSplitPanel({
       </section>
 
       {/* 2. Bottom Half: Reserved Clean Space for Future News & Earnings Reports */}
-      <section
-        data-testid="split-panel-lower-reserved"
-        className="flex flex-1 min-h-[160px] flex-col rounded-xl border border-dashed border-slate-800/70 bg-slate-900/20 p-4 text-center justify-center items-center"
-      >
-        <div className="max-w-xs space-y-1.5 text-slate-500">
-          <div className="mx-auto flex h-8 w-8 items-center justify-center rounded-full bg-slate-800/80 text-slate-400">
-            <svg
-              className="h-4 w-4"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="1.5"
-                d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z"
-              />
-            </svg>
+      {minimalistMode ? (
+        <section
+          data-testid="split-panel-lower-reserved"
+          className="flex flex-1 min-h-[120px] flex-col rounded-xl border border-dashed border-slate-800/70 bg-slate-900/20 p-4 text-center justify-center items-center"
+        >
+          <div className="max-w-xs space-y-1 text-slate-500">
+            <p className="font-mono text-xs font-semibold text-slate-400">
+              News &amp; Earnings Reports
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Reserved for upcoming headlines and earnings releases.
+            </p>
           </div>
-          <p className="font-mono text-xs font-semibold text-slate-400">
-            News &amp; Earnings Reports
-          </p>
-          <p className="text-[11px] text-slate-500">
-            Space reserved for upcoming live market headlines, company press releases, and SEC earnings reports.
-          </p>
-        </div>
-      </section>
+        </section>
+      ) : (
+        <section
+          data-testid="split-panel-lower-reserved"
+          className="flex flex-1 min-h-[160px] flex-col rounded-xl border border-dashed border-slate-800/70 bg-slate-900/20 p-4 text-center justify-center items-center"
+        >
+          <div className="max-w-xs space-y-1.5 text-slate-500">
+            <div className="mx-auto flex h-8 w-8 items-center justify-center rounded-full bg-slate-800/80 text-slate-400">
+              <svg
+                className="h-4 w-4"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="1.5"
+                  d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z"
+                />
+              </svg>
+            </div>
+            <p className="font-mono text-xs font-semibold text-slate-400">
+              News &amp; Earnings Reports
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Space reserved for upcoming live market headlines, company press releases, and SEC earnings reports.
+            </p>
+          </div>
+        </section>
+      )}
     </aside>
   );
 }
@@ -610,8 +678,42 @@ export function DailySessionSplitView({
   onToggleSplitPanel,
   onBackToHistoricalChart,
 }: DailySessionSplitViewProps) {
+  const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const [svgSize, setSvgSize] = useState({ width: 900, height: 420 });
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = chartContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+
+    const updateSize = (width: number, height: number) => {
+      const nextW = Math.max(240, Math.round(width));
+      const nextH = Math.max(200, Math.round(height));
+      setSvgSize((prev) =>
+        prev.width === nextW && prev.height === nextH
+          ? prev
+          : { width: nextW, height: nextH }
+      );
+    };
+
+    if (el.clientWidth > 0 && el.clientHeight > 0) {
+      updateSize(el.clientWidth, el.clientHeight);
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) {
+        updateSize(width, height);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const session = useMemo(() => {
     return extractLatestTradingDaySession(ticker, dailyCandles, intradayCandles, quote);
@@ -670,14 +772,14 @@ export function DailySessionSplitView({
   const domainMax = maxPrice + padding;
   const domainSpan = domainMax - domainMin || 1;
 
-  const chartWidth = 900;
-  const chartHeight = 420;
-  const padLeft = 40;
-  const padRight = 40;
-  const padTop = 30;
-  const padBottom = 40;
-  const usableWidth = chartWidth - padLeft - padRight;
-  const usableHeight = chartHeight - padTop - padBottom;
+  const chartWidth = svgSize.width;
+  const chartHeight = svgSize.height;
+  const padLeft = 24;
+  const padRight = 56;
+  const padTop = 26;
+  const padBottom = 28;
+  const usableWidth = Math.max(1, chartWidth - padLeft - padRight);
+  const usableHeight = Math.max(1, chartHeight - padTop - padBottom);
 
   const getX = (idx: number) => {
     if (barCount <= 1) return padLeft + usableWidth / 2;
@@ -748,11 +850,13 @@ export function DailySessionSplitView({
         </div>
 
         {/* Intraday Price Curve for the Latest Trading Session */}
-        <div className="relative flex-1 min-h-[300px] w-full mt-2">
+        <div
+          ref={chartContainerRef}
+          className="relative flex-1 min-h-[300px] w-full mt-2"
+        >
           <svg
             ref={svgRef}
             viewBox={`0 0 ${chartWidth} ${chartHeight}`}
-            preserveAspectRatio="none"
             className="h-full w-full cursor-crosshair overflow-visible"
             onMouseMove={handleMouseMove}
             onMouseLeave={() => setHoverIndex(null)}
@@ -764,7 +868,7 @@ export function DailySessionSplitView({
               </linearGradient>
             </defs>
 
-            {/* Baseline grid */}
+            {/* Baseline grid & crisp domain price ticks */}
             <line
               x1={padLeft}
               y1={padTop}
@@ -773,6 +877,15 @@ export function DailySessionSplitView({
               stroke="#1e293b"
               strokeDasharray="2,4"
             />
+            <text
+              x={chartWidth - padRight + 6}
+              y={padTop + 4}
+              fill="#64748b"
+              fontSize="10"
+              fontFamily="monospace"
+            >
+              ${domainMax.toFixed(2)}
+            </text>
             <line
               x1={padLeft}
               y1={padTop + usableHeight / 2}
@@ -788,6 +901,15 @@ export function DailySessionSplitView({
               y2={padTop + usableHeight}
               stroke="#1e293b"
             />
+            <text
+              x={chartWidth - padRight + 6}
+              y={padTop + usableHeight + 3}
+              fill="#64748b"
+              fontSize="10"
+              fontFamily="monospace"
+            >
+              ${domainMin.toFixed(2)}
+            </text>
 
             {/* Previous Close Reference Baseline */}
             {prevCloseY >= padTop && prevCloseY <= padTop + usableHeight && (
@@ -883,7 +1005,7 @@ export function DailySessionSplitView({
               }}
             >
               <div className="flex items-center justify-between gap-3 text-[11px] text-slate-400">
-                <span>{formatTimeUtc(activeHoverBar.timestamp)}</span>
+                <span>{formatTimeLocal(activeHoverBar.timestamp)}</span>
                 <span className="text-slate-500">Vol: {activeHoverBar.volume.toLocaleString()}</span>
               </div>
               <div className="flex items-center gap-2">

@@ -24,6 +24,7 @@ export * from './stores/alertStore';
 export * from './stores/preferencesStore';
 
 export * from './indicators/technicalIndicators';
+export * from './analytics/tickerReport';
 export * from './serialization/workspaceExport';
 export * from './sync/firebaseSync';
 

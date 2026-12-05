@@ -54,7 +54,8 @@ export function rewriteYahooProxyPath(rawUrl) {
 export function getYahooCacheTtlMs(upstreamPath) {
   if (
     upstreamPath.includes('/v7/finance/quote') ||
-    (upstreamPath.includes('range=1d') && upstreamPath.includes('interval=1m'))
+    (upstreamPath.includes('range=1d') && upstreamPath.includes('interval=1m')) ||
+    (upstreamPath.includes('range=5d') && upstreamPath.includes('interval=1d'))
   ) {
     return QUOTE_TTL_MS;
   }

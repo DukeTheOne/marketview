@@ -47,7 +47,9 @@ export interface CloudSyncPopoverProps {
   onClose: () => void;
   authSession: CloudAuthSession | null;
   preferences: UserPreferences;
-  currentWorkspaceBytes: number;
+  currentWorkspaceBytes?: number;
+  getWorkspaceBytes?: () => number;
+  minimalistMode?: boolean;
   entityCounts: EntityCounts;
   isSyncing: boolean;
   syncError: string | null;
@@ -69,7 +71,9 @@ export function CloudSyncPopover({
   onClose,
   authSession,
   preferences,
-  currentWorkspaceBytes,
+  currentWorkspaceBytes = 0,
+  getWorkspaceBytes,
+  minimalistMode = false,
   entityCounts,
   isSyncing,
   syncError,
@@ -208,10 +212,14 @@ export function CloudSyncPopover({
     }
   };
 
+  const effectiveWorkspaceBytes =
+    getWorkspaceBytes !== undefined
+      ? getWorkspaceBytes()
+      : currentWorkspaceBytes;
   const maxBytes = WORKSPACE_QUOTAS.MAX_WORKSPACE_BYTES;
   const usagePercent = Math.min(
     100,
-    Math.round((currentWorkspaceBytes / maxBytes) * 100)
+    Math.round((effectiveWorkspaceBytes / maxBytes) * 100)
   );
 
   const formatLastSync = (timestamp: number | null): string => {
@@ -323,7 +331,7 @@ export function CloudSyncPopover({
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-400">Cloud Vault Quota</span>
                 <span className="font-mono font-medium text-slate-200">
-                  {(currentWorkspaceBytes / 1024).toFixed(1)} KB /{' '}
+                  {(effectiveWorkspaceBytes / 1024).toFixed(1)} KB /{' '}
                   {(maxBytes / 1024).toFixed(0)} KB ({usagePercent}%)
                 </span>
               </div>
@@ -357,20 +365,24 @@ export function CloudSyncPopover({
                   </span>
                   /{WORKSPACE_QUOTAS.MAX_ANNOTATIONS}
                 </div>
-                <div>
-                  Trades:{' '}
-                  <span className="text-slate-200 font-semibold">
-                    {entityCounts.trades}
-                  </span>
-                  /{WORKSPACE_QUOTAS.MAX_TRADES}
-                </div>
-                <div>
-                  Alerts:{' '}
-                  <span className="text-slate-200 font-semibold">
-                    {entityCounts.alerts}
-                  </span>
-                  /{WORKSPACE_QUOTAS.MAX_ALERTS}
-                </div>
+                {!minimalistMode && (
+                  <>
+                    <div>
+                      Trades:{' '}
+                      <span className="text-slate-200 font-semibold">
+                        {entityCounts.trades}
+                      </span>
+                      /{WORKSPACE_QUOTAS.MAX_TRADES}
+                    </div>
+                    <div>
+                      Alerts:{' '}
+                      <span className="text-slate-200 font-semibold">
+                        {entityCounts.alerts}
+                      </span>
+                      /{WORKSPACE_QUOTAS.MAX_ALERTS}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 

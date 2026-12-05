@@ -819,10 +819,83 @@ export interface ProjectedHoverPoint {
 export function findNearestHoverPoint(
   cursorX: number,
   points: ReadonlyArray<ProjectedHoverPoint>,
-  maxSnapDistancePx = 120
+  maxSnapDistancePx = 120,
+  isSortedByX = false
 ): ProjectedHoverPoint | null {
   if (!Number.isFinite(cursorX) || points.length === 0) {
     return null;
+  }
+
+  if (isSortedByX && points.length > 1) {
+    let low = 0;
+    let high = points.length;
+    let sawNonFiniteX = false;
+
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const midPt = points[mid]!;
+      if (!Number.isFinite(midPt.x)) {
+        sawNonFiniteX = true;
+        break;
+      }
+      if (midPt.x < cursorX) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+
+    if (!sawNonFiniteX) {
+      let leftIdx = low - 1;
+      while (
+        leftIdx >= 0 &&
+        (!Number.isFinite(points[leftIdx]!.x) || !Number.isFinite(points[leftIdx]!.y))
+      ) {
+        leftIdx -= 1;
+      }
+      // Preserve linear-scan earliest-index tie-break when multiple points share the same x
+      if (leftIdx > 0) {
+        const targetX = points[leftIdx]!.x;
+        let scan = leftIdx - 1;
+        while (scan >= 0 && points[scan]!.x === targetX) {
+          if (Number.isFinite(points[scan]!.y)) {
+            leftIdx = scan;
+          }
+          scan -= 1;
+        }
+      }
+
+      let rightIdx = low;
+      while (
+        rightIdx < points.length &&
+        (!Number.isFinite(points[rightIdx]!.x) || !Number.isFinite(points[rightIdx]!.y))
+      ) {
+        rightIdx += 1;
+      }
+
+      const leftPt = leftIdx >= 0 ? points[leftIdx]! : null;
+      const rightPt = rightIdx < points.length ? points[rightIdx]! : null;
+
+      let bestPoint: ProjectedHoverPoint | null = null;
+      let minDistance = Infinity;
+
+      if (leftPt) {
+        minDistance = Math.abs(leftPt.x - cursorX);
+        bestPoint = leftPt;
+      }
+      if (rightPt) {
+        const rightDist = Math.abs(rightPt.x - cursorX);
+        if (rightDist < minDistance) {
+          minDistance = rightDist;
+          bestPoint = rightPt;
+        }
+      }
+
+      if (bestPoint !== null && minDistance <= maxSnapDistancePx) {
+        return bestPoint;
+      }
+      return null;
+    }
   }
 
   let bestPoint: ProjectedHoverPoint | null = null;
