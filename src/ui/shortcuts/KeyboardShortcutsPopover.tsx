@@ -22,7 +22,6 @@ const MINIMALIST_SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     items: [
       { keys: ['/'], description: 'Focus ticker search input' },
       { keys: ['b'], description: 'Toggle Watchlist sidebar (Zen chart mode)' },
-      { keys: ['n'], description: 'Toggle Market News' },
       { keys: ['i'], description: 'Toggle Stock Info split panel' },
       { keys: ['m'], description: 'Toggle Macro Economy window' },
       { keys: ['n'], description: 'Toggle Market News' },
