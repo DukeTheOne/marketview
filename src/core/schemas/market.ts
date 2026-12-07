@@ -191,8 +191,14 @@ export type TickerSearchResult = z.infer<typeof TickerSearchResultSchema>;
  * - 'historical': Full-width multi-day candlestick/price chart (1W, 1M, 3M, 6M, 1Y)
  * - 'daily_1d': Dedicated Latest Trading Day chart view
  * - 'macro': Full-canvas Macro Economy & Info Hub view (replaces stock chart)
+ * - 'news': Full-canvas Market News & Industry Catalysts view (replaces stock chart)
  */
-export const WorkspaceViewModeSchema = z.enum(['historical', 'daily_1d', 'macro']);
+export const WorkspaceViewModeSchema = z.enum([
+  'historical',
+  'daily_1d',
+  'macro',
+  'news',
+]);
 export type WorkspaceViewMode = z.infer<typeof WorkspaceViewModeSchema>;
 
 /**
