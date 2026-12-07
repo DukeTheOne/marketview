@@ -22,8 +22,10 @@ const MINIMALIST_SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     items: [
       { keys: ['/'], description: 'Focus ticker search input' },
       { keys: ['b'], description: 'Toggle Watchlist sidebar (Zen chart mode)' },
+      { keys: ['n'], description: 'Toggle Market News' },
       { keys: ['i'], description: 'Toggle Stock Info split panel' },
       { keys: ['m'], description: 'Toggle Macro Economy window' },
+      { keys: ['n'], description: 'Toggle Market News' },
       {
         keys: ['1', '2', '3', '4', '5', '6'],
         description: 'Switch timeframe (1D, 1W, 1M, 3M, 6M, 1Y)',
@@ -50,6 +52,7 @@ const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     items: [
       { keys: ['/'], description: 'Focus ticker search input' },
       { keys: ['b'], description: 'Toggle Watchlist sidebar (Zen chart mode)' },
+      { keys: ['n'], description: 'Toggle Market News' },
       {
         keys: ['1', '2', '3', '4'],
         description: 'Switch timeframe (15m, 1h, 1D, 1W)',

@@ -6,6 +6,8 @@ import {
   type OHLCVCandle,
   type TickerQuote,
 } from '../../core/schemas/market';
+import type { NewsStore } from '../../core/stores/newsStore';
+import { StockNewsSection } from '../news/StockNewsSection';
 
 export interface DailySessionSplitViewProps {
   ticker: string;
@@ -17,6 +19,9 @@ export interface DailySessionSplitViewProps {
   showSplitPanel?: boolean;
   onToggleSplitPanel?: () => void;
   onBackToHistoricalChart?: () => void;
+  newsStore?: NewsStore;
+  finnhubApiKey?: string;
+  onSelectTicker?: (ticker: string) => void;
 }
 
 export interface StockDetailSplitPanelProps {
@@ -33,6 +38,9 @@ export interface StockDetailSplitPanelProps {
    * - Tags synthetic ETF breadth as "Est." and renders "—" for unquoted holdings
    */
   minimalistMode?: boolean;
+  newsStore?: NewsStore;
+  finnhubApiKey?: string;
+  onSelectTicker?: (ticker: string) => void;
 }
 
 /**
@@ -149,6 +157,9 @@ export function StockDetailSplitPanel({
   quotesByTicker,
   onClose,
   minimalistMode = false,
+  newsStore,
+  finnhubApiKey,
+  onSelectTicker,
 }: StockDetailSplitPanelProps) {
   const report = useMemo(() => {
     return buildTickerDetailedReport(
@@ -618,8 +629,15 @@ export function StockDetailSplitPanel({
         )}
       </section>
 
-      {/* 2. Bottom Half: Reserved Clean Space for Future News & Earnings Reports */}
-      {minimalistMode ? (
+      {/* 2. Bottom Half: Live Stock Catalysts & News when newsStore is wired, else reserved placeholder */}
+      {newsStore ? (
+        <StockNewsSection
+          ticker={report.ticker}
+          newsStore={newsStore}
+          finnhubApiKey={finnhubApiKey}
+          onSelectTicker={onSelectTicker}
+        />
+      ) : minimalistMode ? (
         <section
           data-testid="split-panel-lower-reserved"
           className="flex flex-1 min-h-[120px] flex-col rounded-xl border border-dashed border-slate-800/70 bg-slate-900/20 p-4 text-center justify-center items-center"
@@ -677,6 +695,9 @@ export function DailySessionSplitView({
   showSplitPanel = true,
   onToggleSplitPanel,
   onBackToHistoricalChart,
+  newsStore,
+  finnhubApiKey,
+  onSelectTicker,
 }: DailySessionSplitViewProps) {
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -1035,6 +1056,9 @@ export function DailySessionSplitView({
           quote={quote}
           quotesByTicker={quotesByTicker}
           onClose={onToggleSplitPanel}
+          newsStore={newsStore}
+          finnhubApiKey={finnhubApiKey}
+          onSelectTicker={onSelectTicker}
         />
       )}
     </div>
