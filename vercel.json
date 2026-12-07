@@ -9,6 +9,10 @@
       "destination": "/api/macro.mjs?path=$1"
     },
     {
+      "source": "/api/news/(.*)",
+      "destination": "/api/news.mjs?path=$1"
+    },
+    {
       "source": "/((?!api/|assets/|icon\\.svg|manifest\\.webmanifest).*)",
       "destination": "/index.html"
     }

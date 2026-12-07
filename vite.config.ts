@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { ALLOWED_FRED_SERIES_IDS } from './src/core/schemas/macro';
+import newsApiHandler from './api/news.mjs';
 
 /**
  * Clean server-side middleware for `/api/yahoo/*` that:
@@ -249,6 +250,51 @@ function fredMacroApiPlugin(): Plugin {
   };
 }
 
+/**
+ * Clean server-side middleware for `/api/news/*` delegating to `api/news.mjs`:
+ * - `GET /api/news/feed` (allowlisted financial RSS aggregation)
+ * - `GET /api/news/ticker?symbol=<TICKER>` (validated Yahoo ticker RSS)
+ * - `GET /api/news/status` (server LLM configuration check, never leaks secrets)
+ * - `POST /api/news/curate` (Stage-2 Gemini / OpenAI-compatible or BYOK curation)
+ */
+function marketNewsApiPlugin(): Plugin {
+  const middleware = async (
+    req: {
+      url?: string;
+      method?: string;
+      headers?: Record<string, string | string[] | undefined>;
+    },
+    res: {
+      statusCode: number;
+      setHeader(name: string, value: string): void;
+      end(body: string): void;
+    },
+    next: () => void
+  ) => {
+    const rawUrl = req.url || '';
+    if (
+      rawUrl !== '/api/news' &&
+      !rawUrl.startsWith('/api/news/') &&
+      !rawUrl.startsWith('/api/news?')
+    ) {
+      next();
+      return;
+    }
+
+    await newsApiHandler(req as never, res as never);
+  };
+
+  return {
+    name: 'marketview-market-news-api',
+    configureServer(server) {
+      server.middlewares.use(middleware);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(middleware);
+    },
+  };
+}
+
 export default defineConfig({
   base: process.env.VITE_BASE_PATH || '/',
   plugins: [
@@ -256,6 +302,7 @@ export default defineConfig({
     tailwindcss(),
     yahooFinanceApiPlugin(),
     fredMacroApiPlugin(),
+    marketNewsApiPlugin(),
   ],
   build: {
     rollupOptions: {

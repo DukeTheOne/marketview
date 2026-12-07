@@ -2,6 +2,10 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { ALLOWED_NEWS_FEEDS, TICKER_SYMBOL_REGEX } from '../api/news-shared.mjs';
+import { createNewsProxyHandler } from '../api/news.mjs';
+
+export { ALLOWED_NEWS_FEEDS, TICKER_SYMBOL_REGEX };
 
 export const YAHOO_UPSTREAM_HOSTS = [
   'https://query1.finance.yahoo.com',
@@ -85,6 +89,23 @@ export function parseMacroProxyRequest(rawUrl) {
 }
 
 /**
+ * Checks whether an incoming request URL targets `/api/news/*`.
+ *
+ * @param {string} rawUrl
+ * @returns {boolean}
+ */
+export function isNewsProxyRequest(rawUrl) {
+  if (!rawUrl) {
+    return false;
+  }
+  return (
+    rawUrl === '/api/news' ||
+    rawUrl.startsWith('/api/news/') ||
+    rawUrl.startsWith('/api/news?')
+  );
+}
+
+/**
  * Determines cache TTL (10s for quotes, 45s for historical candles).
  *
  * @param {string} upstreamPath
@@ -130,6 +151,14 @@ export function createMarketViewServer(options = {}) {
   /** @type {Map<string, Promise<string>>} */
   const macroInFlight = new Map();
   const macroTtlMs = Number(options.macroTtlMs ?? MACRO_TTL_MS);
+
+  const newsProxy = createNewsProxyHandler({
+    fetchImpl,
+    feedTtlMs: options.newsFeedTtlMs,
+    tickerTtlMs: options.newsTickerTtlMs,
+    curateTtlMs: options.newsCurateTtlMs,
+    env: options.env,
+  });
 
   async function fetchFromYahooUpstream(upstreamPath) {
     let lastError = null;
@@ -367,6 +396,11 @@ export function createMarketViewServer(options = {}) {
 
   const server = http.createServer(async (req, res) => {
     const rawUrl = req.url || '/';
+    if (isNewsProxyRequest(rawUrl)) {
+      await newsProxy(req, res);
+      return;
+    }
+
     const macroRequest = parseMacroProxyRequest(rawUrl);
 
     if (macroRequest !== null) {
@@ -389,9 +423,11 @@ export function createMarketViewServer(options = {}) {
     port,
     rewriteYahooProxyPath,
     parseMacroProxyRequest,
+    isNewsProxyRequest,
     clearCache: () => {
       responseCache.clear();
       macroCache.clear();
+      newsProxy.clearCache();
     },
   });
 
