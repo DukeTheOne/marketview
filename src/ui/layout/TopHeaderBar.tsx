@@ -9,6 +9,7 @@ import {
   CloudOff,
   Database,
   Landmark,
+  Newspaper,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -66,6 +67,10 @@ export interface TopHeaderBarProps {
   // Macro Economy & Info Hub props (Milestone 22)
   onToggleMacroView?: () => void;
   onExitMacroToChart?: () => void;
+
+  // Market News & Catalysts props (Milestone 24)
+  onToggleNewsView?: () => void;
+  onExitNewsToChart?: () => void;
 
   // Minimalist feature visibility toggles
   showJournal?: boolean;
@@ -143,6 +148,8 @@ export function TopHeaderBar({
   onToggleSplitPanel,
   onToggleMacroView,
   onExitMacroToChart,
+  onToggleNewsView,
+  onExitNewsToChart,
   showJournal = true,
   showAlerts = true,
   showLivePollToggle = true,
@@ -270,7 +277,13 @@ export function TopHeaderBar({
   );
   const isLivePolling = pollIntervalSec > 0;
   const isMacroActive = activeViewMode === 'macro';
-  const isInfoActive = isSplitPanelOpen && !isMacroActive;
+  const isNewsActive = activeViewMode === 'news';
+  const isInfoActive = isSplitPanelOpen && !isMacroActive && !isNewsActive;
+  const exitToChartHandler = isMacroActive
+    ? onExitMacroToChart
+    : isNewsActive
+      ? onExitNewsToChart
+      : undefined;
 
   return (
     <>
@@ -320,11 +333,15 @@ export function TopHeaderBar({
           <div className="h-6 w-px bg-slate-800" />
 
           {/* Active Ticker Quote Summary */}
-          {activeViewMode === 'macro' && onExitMacroToChart ? (
+          {exitToChartHandler ? (
             <button
               type="button"
-              data-testid="header-ticker-exit-macro-btn"
-              onClick={onExitMacroToChart}
+              data-testid={
+                isMacroActive
+                  ? 'header-ticker-exit-macro-btn'
+                  : 'header-ticker-exit-news-btn'
+              }
+              onClick={exitToChartHandler}
               title={`Return to ${activeTicker} chart`}
               className="flex items-baseline gap-3 rounded-lg px-1.5 py-0.5 transition hover:bg-slate-800/70 cursor-pointer"
             >
@@ -422,6 +439,25 @@ export function TopHeaderBar({
             >
               <Landmark className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Macro</span>
+            </button>
+          )}
+
+          {/* Market News & Catalysts Toggle */}
+          {(onToggleNewsView || isNewsActive) && (
+            <button
+              type="button"
+              data-testid="toggle-news-view-btn"
+              aria-pressed={isNewsActive}
+              onClick={onToggleNewsView}
+              title="Market News & Catalysts (n)"
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold transition ${
+                isNewsActive
+                  ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
+                  : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              <Newspaper className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">News</span>
             </button>
           )}
 

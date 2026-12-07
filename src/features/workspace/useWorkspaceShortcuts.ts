@@ -17,6 +17,8 @@ export interface UseWorkspaceShortcutsParams {
   onSelectHistoricalTimeframe: (timeframe: Timeframe) => void;
   onToggleMacroView?: () => void;
   onExitMacroView?: () => void;
+  onToggleNewsView?: () => void;
+  onExitNewsView?: () => void;
 }
 
 const TIMEFRAME_SHORTCUT_MAP: Record<string, Timeframe> = {
@@ -38,6 +40,8 @@ export function useWorkspaceShortcuts({
   onSelectHistoricalTimeframe,
   onToggleMacroView,
   onExitMacroView,
+  onToggleNewsView,
+  onExitNewsView,
 }: UseWorkspaceShortcutsParams): void {
   useEffect(() => {
     if (typeof globalThis.addEventListener !== 'function') {
@@ -57,6 +61,8 @@ export function useWorkspaceShortcuts({
         annotationStore.getState().selectAnnotation(null);
         if (activeViewMode === 'macro') {
           onExitMacroView?.();
+        } else if (activeViewMode === 'news') {
+          onExitNewsView?.();
         }
         return;
       }
@@ -114,8 +120,18 @@ export function useWorkspaceShortcuts({
         return;
       }
 
+      if (keyLower === 'n') {
+        e.preventDefault();
+        onToggleNewsView?.();
+        return;
+      }
+
       if (keyLower === 's') {
-        if (activeViewMode === 'daily_1d' || activeViewMode === 'macro') {
+        if (
+          activeViewMode === 'daily_1d' ||
+          activeViewMode === 'macro' ||
+          activeViewMode === 'news'
+        ) {
           return;
         }
         e.preventDefault();
@@ -127,7 +143,11 @@ export function useWorkspaceShortcuts({
       }
 
       if (keyLower === 't') {
-        if (activeViewMode === 'daily_1d' || activeViewMode === 'macro') {
+        if (
+          activeViewMode === 'daily_1d' ||
+          activeViewMode === 'macro' ||
+          activeViewMode === 'news'
+        ) {
           return;
         }
         e.preventDefault();
@@ -162,5 +182,7 @@ export function useWorkspaceShortcuts({
     onSelectHistoricalTimeframe,
     onToggleMacroView,
     onExitMacroView,
+    onToggleNewsView,
+    onExitNewsView,
   ]);
 }

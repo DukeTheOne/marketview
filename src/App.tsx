@@ -3,24 +3,30 @@ import { useStore } from 'zustand';
 import {
   CachedMacroDataProvider,
   CachedMarketDataProvider,
+  CachedNewsDataProvider,
   DEFAULT_INITIAL_TIMEFRAME,
   DeterministicDemoMacroProvider,
+  DeterministicDemoNewsProvider,
   DeterministicDemoProvider,
   FinnhubProvider,
   FredMacroProvider,
   IndexedDBStorageRepository,
+  ProxyNewsProvider,
   ResilientMacroDataProvider,
   ResilientMarketDataProvider,
+  ResilientNewsDataProvider,
   YahooFinanceProvider,
   computeWorkspaceContentHash,
   createAnnotationStore,
   createMacroStore,
   createMarketStore,
+  createNewsStore,
   createPreferencesStore,
   createWatchlistStore,
   getCandleSeriesKey,
   type MacroDataProvider,
   type MarketDataProvider,
+  type NewsDataProvider,
   type Timeframe,
   type WorkspaceBackup,
   type WorkspaceViewMode,
@@ -33,9 +39,11 @@ import {
 import { ChartToolbar } from './features/chart/overlays/ChartToolbar';
 import { OverlayCanvas } from './features/chart/overlays/OverlayCanvas';
 import { InfoHubView } from './features/info/InfoHubView';
+import { NewsDashboardView } from './features/news/NewsDashboardView';
 import { useCloudSync } from './features/workspace/useCloudSync';
 import { useWorkspaceShortcuts } from './features/workspace/useWorkspaceShortcuts';
 import { TopHeaderBar } from './ui/layout/TopHeaderBar';
+import { loadLocalLlmConfig } from './ui/news/localLlmSettings';
 import type { ProviderMode } from './ui/providers/ProviderSettingsPopover';
 import { WatchlistSidebar } from './ui/watchlist/WatchlistSidebar';
 
@@ -102,6 +110,23 @@ function createConfiguredMacroProvider(): MacroDataProvider {
   );
 }
 
+function createConfiguredNewsProvider(): NewsDataProvider {
+  const demoFallback = new DeterministicDemoNewsProvider();
+  if (isStaticHostingWithoutBackend()) {
+    return new CachedNewsDataProvider(demoFallback, {
+      marketTtlMs: 600_000,
+      tickerTtlMs: 600_000,
+    });
+  }
+  return new CachedNewsDataProvider(
+    new ResilientNewsDataProvider(new ProxyNewsProvider(), demoFallback),
+    {
+      marketTtlMs: 600_000,
+      tickerTtlMs: 600_000,
+    }
+  );
+}
+
 export function App() {
   const initialEnvKey =
     (import.meta.env.VITE_FINNHUB_API_KEY as string | undefined)?.trim() ?? '';
@@ -119,18 +144,26 @@ export function App() {
     repo,
     marketStore,
     macroStore,
+    newsStore,
     watchlistStore,
     annotationStore,
     preferencesStore,
   } = useMemo(() => {
     const cachedProvider = createConfiguredProvider(initialMode, initialEnvKey);
     const cachedMacroProvider = createConfiguredMacroProvider();
+    const cachedNewsProvider = createConfiguredNewsProvider();
     const idbRepo = new IndexedDBStorageRepository();
+    const createdNewsStore = createNewsStore(cachedNewsProvider);
+    const localLlmConfig = loadLocalLlmConfig();
+    if (localLlmConfig.enabled || localLlmConfig.apiKey) {
+      createdNewsStore.getState().setByokLlmConfig(localLlmConfig);
+    }
 
     return {
       repo: idbRepo,
       marketStore: createMarketStore(cachedProvider, 'AAPL', DEFAULT_INITIAL_TIMEFRAME, 365),
       macroStore: createMacroStore(cachedMacroProvider),
+      newsStore: createdNewsStore,
       watchlistStore: createWatchlistStore(idbRepo),
       annotationStore: createAnnotationStore(idbRepo),
       preferencesStore: createPreferencesStore(idbRepo, {
@@ -153,6 +186,7 @@ export function App() {
   const searchResults = useStore(marketStore, (s) => s.searchResults);
   const isLoadingCandles = useStore(marketStore, (s) => s.isLoadingCandles);
   const isLoadingMacro = useStore(macroStore, (s) => s.isLoading);
+  const isLoadingMarketNews = useStore(newsStore, (s) => s.isLoadingMarket);
   const providerId = useStore(marketStore, (s) => s.providerId);
   const marketError = useStore(marketStore, (s) => s.error);
 
@@ -310,8 +344,23 @@ export function App() {
   useEffect(() => {
     if (activeViewMode === 'macro') {
       void macroStore.getState().loadAll();
+    } else if (activeViewMode === 'news') {
+      void newsStore.getState().checkLlmStatus();
+      void newsStore.getState().loadMarketNews({
+        finnhubApiKey: savedPreferences.finnhubApiKey,
+      });
     }
-  }, [activeViewMode, macroStore]);
+  }, [activeViewMode, macroStore, newsStore, savedPreferences.finnhubApiKey]);
+
+  useEffect(() => {
+    if (
+      isSplitPanelOpen &&
+      activeViewMode !== 'macro' &&
+      activeViewMode !== 'news'
+    ) {
+      void newsStore.getState().checkLlmStatus();
+    }
+  }, [isSplitPanelOpen, activeViewMode, newsStore]);
 
   const handleToggleMacroView = useCallback(() => {
     if (activeViewMode === 'macro') {
@@ -328,14 +377,50 @@ export function App() {
     );
   }, []);
 
+  const handleToggleNewsView = useCallback(() => {
+    if (activeViewMode === 'news') {
+      setActiveViewMode(lastChartViewModeRef.current);
+      return;
+    }
+    setIsSplitPanelOpen(false);
+    setActiveViewMode('news');
+  }, [activeViewMode]);
+
+  const handleExitNewsView = useCallback(() => {
+    setActiveViewMode((prev) =>
+      prev === 'news' ? lastChartViewModeRef.current : prev
+    );
+  }, []);
+
   const handleToggleSplitPanel = useCallback(() => {
-    if (activeViewMode === 'macro') {
+    if (activeViewMode === 'macro' || activeViewMode === 'news') {
       setActiveViewMode(lastChartViewModeRef.current);
       setIsSplitPanelOpen(true);
       return;
     }
     setIsSplitPanelOpen((prev) => !prev);
   }, [activeViewMode]);
+
+  const handleSelectTickerFromNews = useCallback(
+    (ticker: string) => {
+      void marketStore.getState().setActiveTicker(ticker);
+      void preferencesStore
+        .getState()
+        .updatePreferences({ activeTicker: ticker });
+      setActiveViewMode(lastChartViewModeRef.current);
+    },
+    [marketStore, preferencesStore]
+  );
+
+  const handleSelectCoTickerFromSplitPanel = useCallback(
+    (ticker: string) => {
+      void marketStore.getState().setActiveTicker(ticker);
+      void preferencesStore
+        .getState()
+        .updatePreferences({ activeTicker: ticker });
+    },
+    [marketStore, preferencesStore]
+  );
 
   const handleSelectDaily1D = useCallback(() => {
     setActiveViewMode('daily_1d');
@@ -361,6 +446,8 @@ export function App() {
     onSelectHistoricalTimeframe: handleSelectHistoricalTimeframe,
     onToggleMacroView: handleToggleMacroView,
     onExitMacroView: handleExitMacroView,
+    onToggleNewsView: handleToggleNewsView,
+    onExitNewsView: handleExitNewsView,
   });
 
   useEffect(() => {
@@ -433,11 +520,23 @@ export function App() {
         finnhubApiKey={savedPreferences.finnhubApiKey}
         pollIntervalSec={savedPreferences.pollIntervalSec}
         marketError={marketError}
-        isLoading={activeViewMode === 'macro' ? isLoadingMacro : isLoadingCandles}
-        isSplitPanelOpen={isSplitPanelOpen && activeViewMode !== 'macro'}
+        isLoading={
+          activeViewMode === 'macro'
+            ? isLoadingMacro
+            : activeViewMode === 'news'
+              ? isLoadingMarketNews
+              : isLoadingCandles
+        }
+        isSplitPanelOpen={
+          isSplitPanelOpen &&
+          activeViewMode !== 'macro' &&
+          activeViewMode !== 'news'
+        }
         onToggleSplitPanel={handleToggleSplitPanel}
         onToggleMacroView={handleToggleMacroView}
         onExitMacroToChart={handleExitMacroView}
+        onToggleNewsView={handleToggleNewsView}
+        onExitNewsToChart={handleExitNewsView}
         showJournal={false}
         showAlerts={false}
         showLivePollToggle={false}
@@ -489,6 +588,12 @@ export function App() {
             void macroStore.getState().refreshAll();
             return;
           }
+          if (activeViewMode === 'news') {
+            void newsStore
+              .getState()
+              .refreshMarketNews(savedPreferences.finnhubApiKey);
+            return;
+          }
           void marketStore.getState().refreshActiveCandles();
           if (activeWatchlist) {
             void marketStore.getState().refreshQuotes(activeWatchlist.tickers);
@@ -527,7 +632,7 @@ export function App() {
             void preferencesStore
               .getState()
               .updatePreferences({ activeTicker: ticker });
-            if (activeViewMode === 'macro') {
+            if (activeViewMode === 'macro' || activeViewMode === 'news') {
               setActiveViewMode(lastChartViewModeRef.current);
             }
           }}
@@ -539,7 +644,7 @@ export function App() {
             void preferencesStore
               .getState()
               .updatePreferences({ activeTicker: ticker });
-            if (activeViewMode === 'macro') {
+            if (activeViewMode === 'macro' || activeViewMode === 'news') {
               setActiveViewMode(lastChartViewModeRef.current);
             }
           }}
@@ -547,7 +652,14 @@ export function App() {
         />
 
         <div className="flex flex-1 min-w-0 overflow-hidden">
-          {activeViewMode === 'macro' ? (
+          {activeViewMode === 'news' ? (
+            <NewsDashboardView
+              newsStore={newsStore}
+              finnhubApiKey={savedPreferences.finnhubApiKey}
+              onSelectTicker={handleSelectTickerFromNews}
+              onBackToChart={handleExitNewsView}
+            />
+          ) : activeViewMode === 'macro' ? (
             <InfoHubView
               macroStore={macroStore}
               onBackToChart={handleExitMacroView}
@@ -562,6 +674,9 @@ export function App() {
               isLoading={isLoadingCandles}
               showSplitPanel={false}
               onBackToHistoricalChart={() => setActiveViewMode('historical')}
+              newsStore={newsStore}
+              finnhubApiKey={savedPreferences.finnhubApiKey}
+              onSelectTicker={handleSelectCoTickerFromSplitPanel}
             />
           ) : (
             <ChartContainer
@@ -617,7 +732,9 @@ export function App() {
           )}
         </div>
 
-        {isSplitPanelOpen && activeViewMode !== 'macro' && (
+        {isSplitPanelOpen &&
+          activeViewMode !== 'macro' &&
+          activeViewMode !== 'news' && (
           <StockDetailSplitPanel
             ticker={activeTicker}
             dailyCandles={activeCandles}
@@ -625,6 +742,9 @@ export function App() {
             quote={activeQuote}
             quotesByTicker={quotesByTicker}
             minimalistMode={true}
+            newsStore={newsStore}
+            finnhubApiKey={savedPreferences.finnhubApiKey}
+            onSelectTicker={handleSelectCoTickerFromSplitPanel}
             onClose={() => setIsSplitPanelOpen(false)}
           />
         )}
