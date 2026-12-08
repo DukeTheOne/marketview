@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 const ROOT_DIR = path.resolve(process.cwd());
 
 interface NewsApiModule {
+  ALLOWED_ARTICLE_HOST_SUFFIXES: readonly string[];
   ALLOWED_NEWS_FEEDS: ReadonlyArray<{
     id: string;
     name: string;
@@ -20,6 +21,33 @@ interface NewsApiModule {
   ALLOWED_NEWS_FEED_URLS: Set<string>;
   FEED_CACHE_CONTROL_HEADER: string;
   TICKER_SYMBOL_REGEX: RegExp;
+  validateArticleFetchUrl: (rawUrl: string) => string | null;
+  getArticleSourcePriority: (rawUrl: string) => number;
+  extractArticleContentFromHtml: (
+    html: string,
+    options?: { status?: number }
+  ) => {
+    extractedText: string;
+    extractedSentences: string[];
+    accessStatus: 'full' | 'partial' | 'paywalled_fallback';
+  };
+  fetchAndExtractClusterArticle: (
+    cluster: {
+      clusterId: string;
+      title?: string;
+      sources: Array<{ sourceName: string; url: string; title?: string }>;
+    },
+    fetchImpl: typeof fetch,
+    articleExtractCache?: Map<string, { result: unknown; timestamp: number }>,
+    articleExtractInFlight?: Map<string, Promise<unknown>>,
+    options?: { ttlMs?: number; timeoutMs?: number }
+  ) => Promise<{
+    clusterId: string;
+    extractedText: string;
+    extractedSentences: string[];
+    sourceUsed: string | null;
+    accessStatus: 'full' | 'partial' | 'paywalled_fallback';
+  }>;
   createNewsProxyHandler: (options?: {
     fetchImpl?: typeof fetch;
     feedTtlMs?: number;
@@ -494,7 +522,7 @@ describe('Milestone 24: News & LLM Curation Proxy Security, Caching & Runtimes',
     });
   });
 
-  it('/api/news/curate returns { configured: false } when unconfigured and enforces 64 KB body cap', async () => {
+  it('/api/news/curate returns { configured: false } when unconfigured and enforces 128 KB body cap', async () => {
     const { createNewsProxyHandler } = await importNewsApi();
     const handler = createNewsProxyHandler({ env: {} });
     const fetchSpy = vi.fn<typeof fetch>();
@@ -517,7 +545,7 @@ describe('Milestone 24: News & LLM Curation Proxy Security, Caching & Runtimes',
 
     const oversizedPayload = JSON.stringify({
       mode: 'market',
-      candidates: [{ clusterId: 'c1', title: 'X'.repeat(70_000) }],
+      candidates: [{ clusterId: 'c1', title: 'X'.repeat(140_000) }],
     });
     const oversizedRes = await handler(
       {
@@ -548,9 +576,17 @@ describe('Milestone 24: News & LLM Curation Proxy Security, Caching & Runtimes',
                   parts: [
                     {
                       text: JSON.stringify({
-                        brief: {
-                          overallTone: 'Risk-On',
-                          bullets: ['AI capex accelerates across hyperscalers.'],
+                        briefs: {
+                          headline: {
+                            overallTone: 'Risk-On',
+                            summary:
+                              'AI capex accelerates across hyperscalers and enterprise cloud providers.',
+                          },
+                          tech_ai: {
+                            overallTone: 'Risk-On',
+                            summary:
+                              'Semiconductor and cloud partnerships continue driving Tech & AI leadership.',
+                          },
                         },
                         stories: [
                           {
@@ -600,11 +636,15 @@ describe('Milestone 24: News & LLM Curation Proxy Security, Caching & Runtimes',
       const json1 = (await res1.json()) as {
         provider: string;
         model: string;
-        brief: { overallTone: string };
+        briefs: {
+          headline?: { overallTone: string; summary: string };
+          tech_ai?: { overallTone: string; summary: string };
+        };
         stories: Array<{ clusterId: string; promoteToMarketWindow: boolean }>;
       };
       expect(json1.provider).toBe('gemini');
-      expect(json1.brief.overallTone).toBe('Risk-On');
+      expect(json1.briefs.headline?.overallTone).toBe('Risk-On');
+      expect(json1.briefs.tech_ai?.overallTone).toBe('Risk-On');
       expect(json1.stories[0]?.promoteToMarketWindow).toBe(true);
       expect(geminiFetch).toHaveBeenCalledTimes(1);
 
@@ -638,9 +678,11 @@ describe('Milestone 24: News & LLM Curation Proxy Security, Caching & Runtimes',
               {
                 message: {
                   content: JSON.stringify({
-                    brief: {
-                      overallTone: 'Mixed',
-                      bullets: ['Tech leads while energy lags.'],
+                    briefs: {
+                      headline: {
+                        overallTone: 'Mixed',
+                        summary: 'Tech leads market gains while energy lags on softer crude.',
+                      },
                     },
                     stories: [
                       {
@@ -709,9 +751,11 @@ describe('Milestone 24: News & LLM Curation Proxy Security, Caching & Runtimes',
                 parts: [
                   {
                     text: JSON.stringify({
-                      brief: {
-                        overallTone: 'Cautious',
-                        bullets: ['Server key response'],
+                      briefs: {
+                        headline: {
+                          overallTone: 'Cautious',
+                          summary: 'Server key response summarizing cautious macro tone.',
+                        },
                       },
                       stories: [],
                     }),
@@ -914,5 +958,873 @@ describe('Milestone 24: News & LLM Curation Proxy Security, Caching & Runtimes',
     } finally {
       await fs.rm(tempDistDir, { recursive: true, force: true });
     }
+  });
+
+  it('normalizes 5-tier impactTier values and legacy medium/low aliases on /api/news/curate', async () => {
+    const { createNewsProxyHandler } = await importNewsApi();
+
+    const geminiFetch = vi.fn<typeof fetch>(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      briefs: {
+                        headline: {
+                          overallTone: 'Mixed',
+                          summary: '5-tier rubric normalization verified across catalysts.',
+                        },
+                      },
+                      stories: [
+                        {
+                          clusterId: 'c1',
+                          impactTier: 'critical',
+                          whyItMatters: 'Systemic FOMC policy shock.',
+                          tone: 'mixed',
+                          promoteToMarketWindow: true,
+                        },
+                        {
+                          clusterId: 'c2',
+                          impactTier: 'medium',
+                          whyItMatters: 'Legacy medium mapped to notable.',
+                          tone: 'neutral',
+                          promoteToMarketWindow: false,
+                        },
+                        {
+                          clusterId: 'c3',
+                          impactTier: 'low',
+                          whyItMatters: 'Legacy low mapped to routine.',
+                          tone: 'neutral',
+                          promoteToMarketWindow: false,
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+
+    const handler = createNewsProxyHandler({
+      env: { GEMINI_API_KEY: 'test-key' },
+    });
+
+    const res = await handler(
+      {
+        method: 'POST',
+        url: '/api/news/curate',
+        body: {
+          mode: 'market',
+          candidates: [
+            { clusterId: 'c1', title: 'FOMC Rate Decision' },
+            { clusterId: 'c2', title: 'Sector Trend' },
+            { clusterId: 'c3', title: 'Routine PR' },
+          ],
+        },
+      },
+      undefined,
+      geminiFetch
+    );
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      stories: Array<{ clusterId: string; impactTier: string }>;
+    };
+    expect(json.stories.map((s) => [s.clusterId, s.impactTier])).toEqual([
+      ['c1', 'critical'],
+      ['c2', 'notable'],
+      ['c3', 'routine'],
+    ]);
+  });
+
+  it('/api/news/earnings resolves SEC EDGAR 10-Q/10-K filings, projects next earnings from 8-K 2.02, caches, and rejects invalid symbols', async () => {
+    const { createNewsProxyHandler } = await importNewsApi();
+
+    const nowSpy = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.UTC(2026, 11, 8, 12, 0, 0));
+
+    try {
+      const fetchSpy = vi.fn<typeof fetch>(async (input) => {
+        const url = String(input);
+        if (url === 'https://data.sec.gov/submissions/CIK0001045810.json') {
+          return new Response(
+            JSON.stringify({
+              filings: {
+                recent: {
+                  form: ['8-K', '10-Q', '10-K'],
+                  filingDate: ['2026-11-25', '2026-11-20', '2026-02-26'],
+                  reportDate: ['2026-11-25', '2026-10-25', '2026-01-25'],
+                  accessionNumber: [
+                    '0001045810-26-000210',
+                    '0001045810-26-000199',
+                    '0001045810-26-000010',
+                  ],
+                  primaryDocument: [
+                    'nvda-8k.htm',
+                    'nvda-20261025.htm',
+                    'nvda-20260125.htm',
+                  ],
+                  items: [['2.02', '9.01'], [], []],
+                },
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (url === 'https://www.sec.gov/files/company_tickers.json') {
+          return new Response(
+            JSON.stringify({
+              0: { cik_str: 1819994, ticker: 'RKLB', title: 'Rocket Lab USA' },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (url === 'https://data.sec.gov/submissions/CIK0001819994.json') {
+          return new Response(
+            JSON.stringify({
+              filings: {
+                recent: {
+                  form: ['10-Q'],
+                  filingDate: ['2026-11-12'],
+                  reportDate: ['2026-09-30'],
+                  accessionNumber: ['0001819994-26-000044'],
+                  primaryDocument: ['rklb-20260930.htm'],
+                  items: [[]],
+                },
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return new Response('Not Found', { status: 404 });
+      });
+
+      const handler = createNewsProxyHandler();
+
+      // Reject path traversal / invalid symbol
+      const badRes = await handler(
+        { url: '/api/news/earnings?symbol=../etc' },
+        undefined,
+        fetchSpy
+      );
+      expect(badRes.status).toBe(400);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Fast-map bellwether NVDA -> MISS then HIT
+      const nvdaRes1 = await handler(
+        { url: '/api/news/earnings?symbol=nvda' },
+        undefined,
+        fetchSpy
+      );
+      expect(nvdaRes1.status).toBe(200);
+      expect(nvdaRes1.headers.get('X-MarketView-Cache')).toBe('MISS');
+      const nvdaJson = (await nvdaRes1.json()) as {
+        ticker: string;
+        latestFiling: { form: string; filingDate: string; url: string };
+        nextEarningsDate: string;
+        isNextEarningsEstimated: boolean;
+      };
+      expect(nvdaJson.ticker).toBe('NVDA');
+      expect(nvdaJson.latestFiling.form).toBe('10-Q');
+      expect(nvdaJson.latestFiling.filingDate).toBe('2026-11-20');
+      expect(nvdaJson.latestFiling.url).toBe(
+        'https://www.sec.gov/Archives/edgar/data/1045810/000104581026000199/nvda-20261025.htm'
+      );
+      // 2026-11-25 (8-K Item 2.02) + 91d = 2027-02-24
+      expect(nvdaJson.nextEarningsDate).toBe('2027-02-24');
+      expect(nvdaJson.isNextEarningsEstimated).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      const nvdaRes2 = await handler(
+        { url: '/api/news/earnings?symbol=NVDA' },
+        undefined,
+        fetchSpy
+      );
+      expect(nvdaRes2.status).toBe(200);
+      expect(nvdaRes2.headers.get('X-MarketView-Cache')).toBe('HIT');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // Non-bellwether ticker uses company_tickers.json fallback
+      const rklbRes = await handler(
+        { url: '/api/news/earnings?symbol=RKLB' },
+        undefined,
+        fetchSpy
+      );
+      expect(rklbRes.status).toBe(200);
+      const rklbJson = (await rklbRes.json()) as {
+        latestFiling: { form: string; url: string };
+      };
+      expect(rklbJson.latestFiling.form).toBe('10-Q');
+      expect(rklbJson.latestFiling.url).toContain('/1819994/');
+
+      // Unmapped ticker degrades gracefully with 200
+      const unknownRes = await handler(
+        { url: '/api/news/earnings?symbol=ZZZZZZ' },
+        undefined,
+        fetchSpy
+      );
+      expect(unknownRes.status).toBe(200);
+      const unknownJson = (await unknownRes.json()) as {
+        latestFiling: null;
+        nextEarningsDate: null;
+      };
+      expect(unknownJson.latestFiling).toBeNull();
+      expect(unknownJson.nextEarningsDate).toBeNull();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('Milestone 27: /api/news/curate forwards activeTabs24h & isWithin24h, normalizes batched briefs, and supports legacy brief fallback', async () => {
+    const { createNewsProxyHandler } = await importNewsApi();
+
+    const capturedPrompts: string[] = [];
+    const geminiFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      const bodyObj = JSON.parse(String(init?.body ?? '{}')) as {
+        contents?: Array<{ parts?: Array<{ text?: string }> }>;
+      };
+      capturedPrompts.push(bodyObj.contents?.[0]?.parts?.[0]?.text ?? '');
+
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      briefs: {
+                        headline: {
+                          overallTone: 'Risk-On',
+                          summary:
+                            'Broad markets rally across tech and healthcare catalysts over the last 24 hours.',
+                        },
+                        tech_ai: {
+                          overallTone: 'Risk-On',
+                          summary:
+                            'Tech & AI gains traction as GPU infrastructure spending expands.',
+                        },
+                        healthcare: {
+                          overallTone: 'InvalidToneValue',
+                          summary:
+                            'Healthcare sentiment holds steady following regulatory clearance.',
+                        },
+                        invalid_unknown_tab: {
+                          overallTone: 'Risk-On',
+                          summary: 'Should be dropped by validator.',
+                        },
+                      },
+                      stories: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+
+    const handler = createNewsProxyHandler({
+      curateTtlMs: 900_000,
+      env: { GEMINI_API_KEY: 'test-gemini-key' },
+    });
+
+    const baseCandidates = [
+      {
+        clusterId: 'c1',
+        title: 'Nvidia Expands AI Capacity',
+        sectors: ['tech_ai'],
+        isWithin24h: true,
+      },
+      {
+        clusterId: 'c2',
+        title: 'Eli Lilly Clears FDA Milestone',
+        sectors: ['healthcare'],
+        isWithin24h: false,
+      },
+    ];
+
+    const res1 = await handler(
+      {
+        method: 'POST',
+        url: '/api/news/curate',
+        body: {
+          mode: 'market',
+          activeTabs24h: ['headline', 'tech_ai', 'bogus_tab'],
+          candidates: baseCandidates,
+        },
+      },
+      undefined,
+      geminiFetch
+    );
+
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('X-MarketView-Cache')).toBe('MISS');
+    const json1 = (await res1.json()) as {
+      briefs: Record<string, { overallTone: string; summary: string }>;
+    };
+
+    // Prompt forwarded activeTabs24h (sanitized) and isWithin24h flags
+    expect(capturedPrompts[0]).toContain('["headline","tech_ai"]');
+    expect(capturedPrompts[0]).toContain('"isWithin24h":true');
+    expect(capturedPrompts[0]).toContain('"isWithin24h":false');
+
+    // Valid tabs normalized; invalid tab key dropped; invalid tone sanitized to Mixed
+    expect(json1.briefs.headline?.overallTone).toBe('Risk-On');
+    expect(json1.briefs.tech_ai?.overallTone).toBe('Risk-On');
+    expect(json1.briefs.healthcare?.overallTone).toBe('Mixed');
+    expect(json1.briefs.invalid_unknown_tab).toBeUndefined();
+
+    // Distinct activeTabs24h uses a separate cache key (MISS instead of HIT)
+    const resDifferentTabs = await handler(
+      {
+        method: 'POST',
+        url: '/api/news/curate',
+        body: {
+          mode: 'market',
+          activeTabs24h: ['headline', 'tech_ai', 'healthcare'],
+          candidates: baseCandidates,
+        },
+      },
+      undefined,
+      geminiFetch
+    );
+    expect(resDifferentTabs.status).toBe(200);
+    expect(resDifferentTabs.headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect(geminiFetch).toHaveBeenCalledTimes(2);
+
+    // Same activeTabs24h hits cache
+    const resCached = await handler(
+      {
+        method: 'POST',
+        url: '/api/news/curate',
+        body: {
+          mode: 'market',
+          activeTabs24h: ['headline', 'tech_ai', 'healthcare'],
+          candidates: baseCandidates,
+        },
+      },
+      undefined,
+      geminiFetch
+    );
+    expect(resCached.headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect(geminiFetch).toHaveBeenCalledTimes(2);
+
+    // Graceful legacy compatibility: OpenAI-compatible returning { brief: { overallTone, bullets } }
+    const legacyFetch = vi.fn<typeof fetch>(async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  brief: {
+                    overallTone: 'Cautious',
+                    bullets: [
+                      'Fed patience weighs on rate-sensitive growth stocks.',
+                      'Energy holds steady ahead of inventory data.',
+                    ],
+                  },
+                  stories: [],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+
+    const legacyHandler = createNewsProxyHandler({
+      env: { OPENAI_API_KEY: 'test-openai-key' },
+    });
+    const legacyRes = await legacyHandler(
+      {
+        method: 'POST',
+        url: '/api/news/curate',
+        body: {
+          mode: 'market',
+          activeTabs24h: ['headline'],
+          candidates: baseCandidates,
+        },
+      },
+      undefined,
+      legacyFetch
+    );
+    expect(legacyRes.status).toBe(200);
+    const legacyJson = (await legacyRes.json()) as {
+      briefs: {
+        headline?: {
+          overallTone: string;
+          keyPoints: string[];
+          marketImpact: string;
+        };
+      };
+    };
+    expect(legacyJson.briefs.headline).toEqual({
+      overallTone: 'Cautious',
+      keyPoints: [
+        'Fed patience weighs on rate-sensitive growth stocks.',
+        'Energy holds steady ahead of inventory data.',
+      ],
+      marketImpact: 'Energy holds steady ahead of inventory data.',
+    });
+  });
+
+  it('Milestone 28: validates SSRF article allowlist, rejects redirects to disallowed hosts, and prioritizes non-paywall outlets', async () => {
+    const {
+      ALLOWED_ARTICLE_HOST_SUFFIXES,
+      validateArticleFetchUrl,
+      getArticleSourcePriority,
+      extractArticleContentFromHtml,
+      fetchAndExtractClusterArticle,
+    } = await importNewsApi();
+
+    expect(ALLOWED_ARTICLE_HOST_SUFFIXES).toContain('cnbc.com');
+    expect(ALLOWED_ARTICLE_HOST_SUFFIXES).toContain('federalreserve.gov');
+
+    // Allowlisted HTTPS financial hosts
+    expect(
+      validateArticleFetchUrl('https://www.cnbc.com/2026/12/08/fed-rates.html')
+    ).toBe('https://www.cnbc.com/2026/12/08/fed-rates.html');
+    expect(
+      validateArticleFetchUrl(
+        'https://www.federalreserve.gov/newsevents/pressreleases/monetary20261208a.htm'
+      )
+    ).toBeTruthy();
+
+    // Reject insecure schemes, IPs, localhost, credentials, and unknown domains
+    expect(validateArticleFetchUrl('http://www.cnbc.com/article.html')).toBeNull();
+    expect(validateArticleFetchUrl('http://127.0.0.1:8080/secret')).toBeNull();
+    expect(validateArticleFetchUrl('https://169.254.169.254/latest/meta-data')).toBeNull();
+    expect(validateArticleFetchUrl('https://localhost/admin')).toBeNull();
+    expect(validateArticleFetchUrl('https://evil.com/phish')).toBeNull();
+    expect(validateArticleFetchUrl('https://user:pass@www.cnbc.com/a.html')).toBeNull();
+
+    // Non-paywall priority ordering
+    expect(
+      getArticleSourcePriority('https://www.federalreserve.gov/release.htm')
+    ).toBeLessThan(getArticleSourcePriority('https://www.cnbc.com/story.html'));
+    expect(
+      getArticleSourcePriority('https://www.cnbc.com/story.html')
+    ).toBeLessThan(getArticleSourcePriority('https://www.wsj.com/articles/story'));
+    expect(
+      getArticleSourcePriority('https://finance.yahoo.com/news/story.html')
+    ).toBeLessThan(getArticleSourcePriority('https://www.marketwatch.com/story'));
+
+    // Redirect to disallowed host is blocked
+    const redirectFetch = vi.fn<typeof fetch>(async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://evil.com/steal-ssrf' },
+      })
+    );
+    const cache = new Map();
+    const inFlight = new Map();
+    const blockedRedirect = await fetchAndExtractClusterArticle(
+      {
+        clusterId: 'c-redir',
+        sources: [
+          {
+            sourceName: 'CNBC',
+            url: 'https://www.cnbc.com/redirect-test.html',
+          },
+        ],
+      },
+      redirectFetch,
+      cache,
+      inFlight
+    );
+    expect(blockedRedirect.accessStatus).toBe('paywalled_fallback');
+    expect(redirectFetch).toHaveBeenCalledTimes(1);
+
+    // JSON-LD extraction + CNBC tried before WSJ (stops on first full hit)
+    const longJsonLdBody =
+      'Federal Reserve officials maintained the benchmark target range at 4.25% to 4.50% on Tuesday morning following a two-day policy meeting in Washington. Policymakers cited persistent shelter inflation and resilient labor market payroll additions of 210,000 jobs during the latest reporting period. Treasury yields on the 10-year note held steady at 4.28% following the statement release as bond traders digested updated economic projections. Investors recalibrated rate-cut probabilities for the upcoming March and May policy meetings while the dollar index firmed against major peers.';
+    const jsonLdHtml = `<html><head><script type="application/ld+json">${JSON.stringify({
+      '@type': 'NewsArticle',
+      articleBody: longJsonLdBody,
+    })}</script></head><body><p>Short fallback</p></body></html>`;
+
+    const jsonLdExtracted = extractArticleContentFromHtml(jsonLdHtml);
+    expect(jsonLdExtracted.accessStatus).toBe('full');
+    expect(jsonLdExtracted.extractedSentences.length).toBeGreaterThanOrEqual(3);
+    expect(jsonLdExtracted.extractedText).toContain('4.25% to 4.50%');
+
+    // Semantic <article><p> extraction & paywall detection
+    const articleHtml = `<html><body><nav><p>Navigation item to ignore completely here</p></nav><article><p>Nvidia announced a $14 billion Blackwell GPU expansion with Google Cloud across North America and European enterprise regions.</p><p>Sign up for our newsletter for breaking tech alerts right now.</p><p>TSMC confirmed 3nm packaging capacity will expand by 35% during the second half of 2026 to satisfy hyperscaler server rack orders.</p><p>Enterprise AI inference demand lifted full-year cloud infrastructure guidance by 180 bps as sovereign compute contracts accelerated across key verticals.</p><p>Analysts noted that high-bandwidth memory allocations remain tightly balanced through early next year.</p></article></body></html>`;
+    const semanticExtracted = extractArticleContentFromHtml(articleHtml);
+    expect(semanticExtracted.accessStatus).toBe('full');
+    expect(semanticExtracted.extractedText).toContain('$14 billion');
+    expect(semanticExtracted.extractedText).not.toContain('Sign up for our newsletter');
+
+    const paywallHtml = `<html><body><p>Subscribe to read the full article. Already a subscriber? Sign in to read the full article.</p></body></html>`;
+    expect(extractArticleContentFromHtml(paywallHtml).accessStatus).toBe(
+      'paywalled_fallback'
+    );
+    expect(extractArticleContentFromHtml('', { status: 403 }).accessStatus).toBe(
+      'paywalled_fallback'
+    );
+
+    // Multi-outlet cluster tries CNBC first and skips WSJ when CNBC returns full
+    const priorityFetch = vi.fn<typeof fetch>(async (input) => {
+      const u = String(input);
+      expect(u).toContain('cnbc.com');
+      return new Response(articleHtml, { status: 200 });
+    });
+    const priorityResult = await fetchAndExtractClusterArticle(
+      {
+        clusterId: 'c-priority',
+        sources: [
+          { sourceName: 'WSJ', url: 'https://www.wsj.com/articles/paywalled' },
+          { sourceName: 'CNBC', url: 'https://www.cnbc.com/articles/open' },
+        ],
+      },
+      priorityFetch,
+      cache,
+      inFlight
+    );
+    expect(priorityResult.accessStatus).toBe('full');
+    expect(priorityResult.sourceUsed).toBe('CNBC');
+    expect(priorityFetch).toHaveBeenCalledTimes(1);
+
+    // Second call uses articleExtractCache without calling fetch again
+    const cachedPriority = await fetchAndExtractClusterArticle(
+      {
+        clusterId: 'c-priority',
+        sources: [{ sourceName: 'CNBC', url: 'https://www.cnbc.com/articles/open' }],
+      },
+      priorityFetch,
+      cache,
+      inFlight
+    );
+    expect(cachedPriority.accessStatus).toBe('full');
+    expect(priorityFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('Milestone 28: /api/news/articles batch-extracts <=6 clusters and rejects >6 or malformed payloads', async () => {
+    const { createNewsProxyHandler } = await importNewsApi();
+    const handler = createNewsProxyHandler();
+
+    const longBody =
+      'JPMorgan reported a 22% increase in quarterly advisory fees across North America as sponsor-backed buyouts and strategic mergers rebounded sharply. Corporate debt underwriting also accelerated as investment-grade credit spreads narrowed to 85 bps over comparable Treasuries. Management expects M&A deal closings and equity capital markets issuance to strengthen further into early 2027 across technology, healthcare, and industrial sectors. Fee revenue growth should help offset normalizing net interest income across money-center banks.';
+    const fetchSpy = vi.fn<typeof fetch>(async () =>
+      new Response(
+        `<html><body><article><p>${longBody}</p></article></body></html>`,
+        { status: 200 }
+      )
+    );
+
+    // Reject >6 clusters
+    const tooManyRes = await handler(
+      {
+        method: 'POST',
+        url: '/api/news/articles',
+        body: {
+          clusters: Array.from({ length: 7 }, (_, i) => ({
+            clusterId: `c-${i}`,
+            sources: [],
+          })),
+        },
+      },
+      undefined,
+      fetchSpy
+    );
+    expect(tooManyRes.status).toBe(400);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Valid batch of 2 clusters
+    const okRes = await handler(
+      {
+        method: 'POST',
+        url: '/api/news/articles',
+        body: {
+          clusters: [
+            {
+              clusterId: 'c-1',
+              title: 'JPMorgan Advisory Fees Rise',
+              sources: [
+                {
+                  sourceName: 'CNBC',
+                  url: 'https://www.cnbc.com/2026/12/08/jpm-fees.html',
+                },
+              ],
+            },
+            {
+              clusterId: 'c-2',
+              title: 'Blocked Evil Domain',
+              sources: [
+                {
+                  sourceName: 'Evil',
+                  url: 'https://evil.com/article',
+                },
+              ],
+            },
+          ],
+        },
+      },
+      undefined,
+      fetchSpy
+    );
+    expect(okRes.status).toBe(200);
+    const okJson = (await okRes.json()) as {
+      results: Array<{
+        clusterId: string;
+        accessStatus: string;
+        sourceUsed: string | null;
+        extractedText: string;
+      }>;
+    };
+    expect(okJson.results).toHaveLength(2);
+    expect(okJson.results[0]?.accessStatus).toBe('full');
+    expect(okJson.results[0]?.sourceUsed).toBe('CNBC');
+    expect(okJson.results[0]?.extractedText).toContain('22% increase');
+    expect(okJson.results[1]?.accessStatus).toBe('paywalled_fallback');
+    expect(okJson.results[1]?.sourceUsed).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('Milestone 28: /api/news/story-summary runs deterministic fallback, LLM + BYOK modes, and caches non-BYOK results', async () => {
+    const { createNewsProxyHandler } = await importNewsApi();
+
+    const articleHtml = `<html><body><article>
+      <p>Eli Lilly secured FDA clearance for two additional sterile manufacturing lines at its Indiana biopharma campus following a multi-year inspection cycle.</p>
+      <p>The facility expansion boosts domestic GLP-1 production capacity by 35% beginning in Q1 2027 and eases prior pharmacy supply bottlenecks.</p>
+      <p>Prescription volume jumped 41% year-over-year across metabolic indications, lifting full-year gross margin guidance by 90 bps above prior consensus estimates.</p>
+      <p>Management reiterated capital expenditure plans to support oral incretin trials across North America and Europe.</p>
+    </article></body></html>`;
+
+    // 1. No LLM configured -> deterministic extractive 3-5 sentence summary + cache HIT
+    const detFetch = vi.fn<typeof fetch>(async () => new Response(articleHtml, { status: 200 }));
+    const detHandler = createNewsProxyHandler({ env: {} });
+
+    const detReq = {
+      method: 'POST',
+      url: '/api/news/story-summary',
+      body: {
+        storyId: 'lly-fda-1',
+        title: 'Eli Lilly Gets FDA Manufacturing Approval',
+        primarySource: 'CNBC',
+        catalyst: 'regulatory',
+        sectors: ['healthcare'],
+        relatedTickers: ['LLY'],
+        sources: [
+          {
+            sourceName: 'CNBC',
+            url: 'https://www.cnbc.com/2026/12/08/lly-fda.html',
+            title: 'Eli Lilly Gets FDA Manufacturing Approval',
+          },
+        ],
+        rssSummary: 'Regulators cleared new US supply lines.',
+      },
+    };
+
+    const detRes1 = await detHandler(detReq, undefined, detFetch);
+    expect(detRes1.status).toBe(200);
+    expect(detRes1.headers.get('X-MarketView-Cache')).toBe('MISS');
+    const detJson1 = (await detRes1.json()) as {
+      curationMode: string;
+      accessStatus: string;
+      sourceUsed: string;
+      articleSummary: string;
+      whyItMatters: string;
+    };
+    expect(detJson1.curationMode).toBe('deterministic');
+    expect(detJson1.accessStatus).toBe('full');
+    expect(detJson1.sourceUsed).toBe('CNBC');
+    expect(detJson1.articleSummary).toContain('35%');
+    expect(detJson1.whyItMatters).toContain('LLY');
+
+    const detRes2 = await detHandler(detReq, undefined, detFetch);
+    expect(detRes2.status).toBe(200);
+    expect(detRes2.headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect(detFetch).toHaveBeenCalledTimes(1);
+
+    // 2. Server Gemini LLM + BYOK bypass
+    const llmFetch = vi.fn<typeof fetch>(async (input) => {
+      const u = String(input);
+      if (u.includes('cnbc.com')) {
+        return new Response(articleHtml, { status: 200 });
+      }
+      if (u.includes('generativelanguage.googleapis.com')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        articleSummary:
+                          'Eli Lilly received FDA authorization to open two sterile fill-finish lines in Indiana. The facility expansion increases US GLP-1 output by 35% starting in Q1 2027. Management raised gross margin guidance by 90 bps after 41% prescription growth.',
+                        whyItMatters:
+                          'Alleviates supply bottlenecks for LLY and supports healthcare biopharma margin expansion.',
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      // OpenAI-compatible BYOK
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  articleSummary:
+                    'BYOK synthesis: Eli Lilly expanded Indiana GLP-1 capacity by 35% following FDA clearance. Strong 41% prescription demand supports 90 bps margin expansion.',
+                  whyItMatters: 'BYOK Market Impact for LLY.',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+
+    const llmHandler = createNewsProxyHandler({
+      env: { GEMINI_API_KEY: 'server-gemini-secret' },
+    });
+
+    const serverRes = await llmHandler(detReq, undefined, llmFetch);
+    expect(serverRes.status).toBe(200);
+    const serverJson = (await serverRes.json()) as {
+      curationMode: string;
+      modelLabel: string;
+      articleSummary: string;
+    };
+    expect(serverJson.curationMode).toBe('llm_gemini');
+    expect(serverJson.modelLabel).toBe('gemini-2.5-flash');
+    expect(serverJson.articleSummary).toContain('two sterile fill-finish lines');
+
+    const byokRes = await llmHandler(
+      {
+        ...detReq,
+        headers: {
+          'x-marketview-llm-key': 'byok-secret',
+          'x-marketview-llm-provider': 'openai_compatible',
+          'x-marketview-llm-base-url': 'https://api.openai.com/v1',
+          'x-marketview-llm-model': 'gpt-4o-mini',
+        },
+      },
+      undefined,
+      llmFetch
+    );
+    expect(byokRes.status).toBe(200);
+    expect(byokRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(byokRes.headers.get('X-MarketView-Cache')).toBe('BYPASS');
+    const byokJson = (await byokRes.json()) as {
+      curationMode: string;
+      articleSummary: string;
+    };
+    expect(byokJson.curationMode).toBe('llm_openai_compatible');
+    expect(byokJson.articleSummary).toContain('BYOK synthesis');
+  });
+
+  it('Milestone 28: /api/news/curate forwards extractedExcerpt and normalizes keyPoints + marketImpact + articleSummary', async () => {
+    const { createNewsProxyHandler } = await importNewsApi();
+
+    let capturedPrompt = '';
+    const geminiFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      const bodyObj = JSON.parse(String(init?.body ?? '{}')) as {
+        contents?: Array<{ parts?: Array<{ text?: string }> }>;
+      };
+      capturedPrompt = bodyObj.contents?.[0]?.parts?.[0]?.text ?? '';
+
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      briefs: {
+                        headline: {
+                          overallTone: 'Risk-On',
+                          keyPoints: [
+                            'Nvidia expanded Blackwell rack shipments by 30% with Google Cloud.',
+                            '10-year Treasury yields steadied near 4.25% ahead of CPI data.',
+                          ],
+                          marketImpact:
+                            'Constructive AI capex momentum offsets steady Treasury yields across mega-cap tech.',
+                        },
+                      },
+                      stories: [
+                        {
+                          clusterId: 'c-nvda',
+                          impactTier: 'critical',
+                          whyItMatters:
+                            'Accelerates hyperscaler GPU capex cycle for NVDA and GOOG.',
+                          articleSummary:
+                            'Nvidia and Google Cloud agreed to deploy Blackwell clusters across North American and European regions. Enterprise inference capacity demand topped 2026 forecasts by 30%. TSMC and memory vendors are scaling wafer allocations.',
+                          tone: 'bullish',
+                          promoteToMarketWindow: true,
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+
+    const handler = createNewsProxyHandler({
+      env: { GEMINI_API_KEY: 'test-key' },
+    });
+    const res = await handler(
+      {
+        method: 'POST',
+        url: '/api/news/curate',
+        body: {
+          mode: 'market',
+          activeTabs24h: ['headline', 'tech_ai'],
+          candidates: [
+            {
+              clusterId: 'c-nvda',
+              title: 'Nvidia & Google Cloud Expand AI Deal',
+              extractedExcerpt:
+                'Full extracted article body stating 30% higher Blackwell capacity across enterprise regions.',
+              isWithin24h: true,
+            },
+          ],
+        },
+      },
+      undefined,
+      geminiFetch
+    );
+
+    expect(res.status).toBe(200);
+    expect(capturedPrompt).toContain('extractedExcerpt');
+    expect(capturedPrompt).toContain('30% higher Blackwell capacity');
+    const json = (await res.json()) as {
+      briefs: {
+        headline?: { keyPoints: string[]; marketImpact: string };
+      };
+      stories: Array<{ clusterId: string; articleSummary?: string }>;
+    };
+    expect(json.briefs.headline?.keyPoints).toHaveLength(2);
+    expect(json.briefs.headline?.marketImpact).toContain('Treasury yields');
+    expect(json.stories[0]?.articleSummary).toContain('Blackwell clusters');
   });
 });

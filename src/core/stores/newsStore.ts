@@ -1,6 +1,8 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import {
   DEFAULT_CLUSTER_HORIZON_SEC,
+  DEFAULT_FEED_MAX_AGE_SEC,
+  isActionableImpactTier,
   tokenizeCanonicalTitle,
 } from '../analytics/newsScoring';
 import type { NewsDataProvider } from '../providers/NewsDataProvider';
@@ -8,17 +10,19 @@ import { TickerSymbolSchema } from '../schemas/market';
 import {
   ByokLlmConfigSchema,
   type ByokLlmConfig,
+  type CategoryNewsBrief,
   type LlmServerStatus,
-  type MarketNewsBrief,
+  type MarketNewsBriefsByTab,
   type NewsStory,
   type NewsTabId,
+  type TickerEarningsSnapshot,
   type TickerNewsSnapshot,
 } from '../schemas/news';
 
 export interface NewsState {
   // Global Market News Window state
   marketStories: NewsStory[];
-  marketBrief: MarketNewsBrief | null;
+  marketBriefsByTab: MarketNewsBriefsByTab | null;
   selectedTab: NewsTabId;
   selectedStoryId: string | null;
   isLoadingMarket: boolean;
@@ -35,9 +39,18 @@ export interface NewsState {
   loadingTickerBriefBySymbol: Record<string, boolean>;
   tickerErrorBySymbol: Record<string, string | null>;
 
+  // Individual Stock Info SEC filings & earnings state (keyed by uppercase ticker)
+  tickerEarningsBySymbol: Record<string, TickerEarningsSnapshot>;
+  loadingEarningsBySymbol: Record<string, boolean>;
+  earningsErrorBySymbol: Record<string, string | null>;
+
   // LLM Runtime Status (ephemeral, never synced)
   serverLlmStatus: LlmServerStatus;
   byokLlmConfig: ByokLlmConfig;
+
+  // On-demand full-article summary state (keyed by story.id)
+  loadingStorySummaryById: Record<string, boolean>;
+  storySummaryErrorById: Record<string, string | null>;
 
   // Actions
   loadMarketNews: (options?: {
@@ -45,7 +58,15 @@ export interface NewsState {
     finnhubApiKey?: string;
   }) => Promise<void>;
   refreshMarketNews: (finnhubApiKey?: string) => Promise<void>;
+  loadStorySummary: (
+    storyId: string,
+    options?: { force?: boolean }
+  ) => Promise<void>;
   loadTickerNews: (
+    ticker: string,
+    options?: { force?: boolean; finnhubApiKey?: string }
+  ) => Promise<void>;
+  loadTickerEarnings: (
     ticker: string,
     options?: { force?: boolean; finnhubApiKey?: string }
   ) => Promise<void>;
@@ -60,10 +81,32 @@ export interface NewsState {
 export type NewsStore = StoreApi<NewsState>;
 
 interface ClearableNewsProvider {
-  clearCache?: (scope?: 'market' | 'ticker' | string) => void;
+  clearCache?: (scope?: 'market' | 'ticker' | 'earnings' | string) => void;
 }
 
-const HEADLINE_MAX_ITEMS = 15;
+const HEADLINE_MAX_ITEMS = 20;
+export const DEFAULT_MARKET_NEWS_COLLAPSED_LIMIT = 10;
+
+export interface NewsTabQueryOptions {
+  /** Reference Unix seconds UTC; when provided, enforces maxAgeSec freshness cap */
+  nowSec?: number;
+  /** Maximum story age in seconds (defaults to DEFAULT_FEED_MAX_AGE_SEC = 48h) */
+  maxAgeSec?: number;
+}
+
+export interface MarketNewsDisplayOptions extends NewsTabQueryOptions {
+  maxCollapsedCount?: number;
+  isExpanded?: boolean;
+}
+
+export interface MarketNewsDisplaySelection {
+  /** Single unified ranked list of visible stories (capped at 10 when collapsed) */
+  visibleStories: NewsStory[];
+  allEligibleStories: NewsStory[];
+  visibleCount: number;
+  hiddenCount: number;
+  canExpand: boolean;
+}
 
 function sortStoriesByRank(stories: readonly NewsStory[]): NewsStory[] {
   return [...stories].sort((a, b) => {
@@ -75,30 +118,156 @@ function sortStoriesByRank(stories: readonly NewsStory[]): NewsStory[] {
 }
 
 /**
- * Pure selector returning ranked NewsStory items for the active News Window tab.
+ * Pure selector returning ranked NewsStory items for the active News Window tab,
+ * optionally enforcing a 48-hour freshness cap when `nowSec` is provided.
  */
 export function selectStoriesForNewsTab(
   stories: readonly NewsStory[],
-  tab: NewsTabId
+  tab: NewsTabId,
+  options: NewsTabQueryOptions = {}
 ): NewsStory[] {
-  const marketEligible = stories.filter(
-    (story) => story.placementScope !== 'stock_only'
+  const maxAgeSec = options.maxAgeSec ?? DEFAULT_FEED_MAX_AGE_SEC;
+  const cutoffSec =
+    options.nowSec !== undefined ? options.nowSec - maxAgeSec : null;
+
+  const actionableMarketEligible = stories.filter(
+    (story) =>
+      story.placementScope !== 'stock_only' &&
+      isActionableImpactTier(story.impactTier) &&
+      (cutoffSec === null || story.publishedAt >= cutoffSec)
   );
 
   if (tab === 'headline') {
-    const ranked = sortStoriesByRank(
-      marketEligible.filter((story) => story.impactTier !== 'low')
+    const ranked = sortStoriesByRank(actionableMarketEligible);
+    const criticalItems = ranked.filter(
+      (story) => story.impactTier === 'critical'
     );
-    const highItems = ranked.filter((story) => story.impactTier === 'high');
-    if (highItems.length >= HEADLINE_MAX_ITEMS) {
-      return highItems;
+    if (criticalItems.length >= HEADLINE_MAX_ITEMS) {
+      return criticalItems;
     }
     return ranked.slice(0, HEADLINE_MAX_ITEMS);
   }
 
   return sortStoriesByRank(
-    marketEligible.filter((story) => story.sectors.includes(tab))
+    actionableMarketEligible.filter((story) => story.sectors.includes(tab))
   );
+}
+
+/**
+ * Pure selector returning a single unified ranked list of Market News stories,
+ * capped at 10 visible items when collapsed.
+ */
+export function selectMarketNewsForDisplay(
+  stories: readonly NewsStory[],
+  tab: NewsTabId,
+  options: MarketNewsDisplayOptions = {}
+): MarketNewsDisplaySelection {
+  const allEligibleStories = selectStoriesForNewsTab(stories, tab, options);
+  const limit = Math.max(
+    1,
+    options.maxCollapsedCount ?? DEFAULT_MARKET_NEWS_COLLAPSED_LIMIT
+  );
+  const visibleStories = options.isExpanded
+    ? allEligibleStories
+    : allEligibleStories.slice(0, limit);
+
+  return {
+    visibleStories,
+    allEligibleStories,
+    visibleCount: visibleStories.length,
+    hiddenCount: Math.max(0, allEligibleStories.length - visibleStories.length),
+    canExpand: allEligibleStories.length > limit,
+  };
+}
+
+/**
+ * Pure selector returning the CategoryNewsBrief for the active tab.
+ */
+export function selectBriefForNewsTab(
+  briefsByTab: MarketNewsBriefsByTab | null,
+  tab: NewsTabId
+): CategoryNewsBrief | null {
+  return briefsByTab ? briefsByTab[tab] : null;
+}
+
+export const DEFAULT_TICKER_NEWS_COLLAPSED_LIMIT = 3;
+
+export interface TickerNewsDisplayOptions {
+  /** Maximum stories shown when collapsed (defaults to 3) */
+  maxCollapsedCount?: number;
+  /** When true, returns all eligible stories instead of slicing to maxCollapsedCount */
+  isExpanded?: boolean;
+  /**
+   * When true AND zero High/Medium stories exist, reveals Low-impact stories
+   * (still respecting maxCollapsedCount / isExpanded).
+   */
+  includeLowImpactFallback?: boolean;
+}
+
+export interface TickerNewsDisplaySelection {
+  /** Final list of stories to render right now */
+  visibleStories: NewsStory[];
+  /** All High & Medium impact stories (ranked) */
+  highMediumStories: NewsStory[];
+  /** All filtered-out Low impact stories (ranked) */
+  lowImpactStories: NewsStory[];
+  /** Total stories in the active pool before collapsed slicing */
+  activePoolCount: number;
+  /** Number of remaining stories hidden behind "Show more" */
+  hiddenCount: number;
+  /** True when activePoolCount > maxCollapsedCount */
+  canExpand: boolean;
+  /** True when highMediumStories.length === 0 && lowImpactStories.length > 0 */
+  hasLowImpactFallback: boolean;
+  /** True when currently displaying the opt-in Low-impact fallback list */
+  isShowingLowImpactFallback: boolean;
+}
+
+/**
+ * Pure selector partitioning ticker news into actionable (Critical/High/Notable) vs.
+ * Routine fallback stories (Noise is always suppressed), applying the default top-3
+ * collapsed cap and optional routine fallback.
+ */
+export function selectTickerNewsForDisplay(
+  stories: readonly NewsStory[],
+  options: TickerNewsDisplayOptions = {}
+): TickerNewsDisplaySelection {
+  const ranked = sortStoriesByRank(stories);
+  const highMediumStories = ranked.filter((story) =>
+    isActionableImpactTier(story.impactTier)
+  );
+  const lowImpactStories = ranked.filter(
+    (story) => story.impactTier === 'routine'
+  );
+
+  const limit = Math.max(
+    1,
+    options.maxCollapsedCount ?? DEFAULT_TICKER_NEWS_COLLAPSED_LIMIT
+  );
+  const hasLowImpactFallback =
+    highMediumStories.length === 0 && lowImpactStories.length > 0;
+  const isShowingLowImpactFallback =
+    hasLowImpactFallback && Boolean(options.includeLowImpactFallback);
+  const activePool = isShowingLowImpactFallback
+    ? lowImpactStories
+    : highMediumStories;
+  const activePoolCount = activePool.length;
+  const canExpand = activePoolCount > limit;
+  const visibleStories = options.isExpanded
+    ? activePool
+    : activePool.slice(0, limit);
+  const hiddenCount = Math.max(0, activePoolCount - visibleStories.length);
+
+  return {
+    visibleStories,
+    highMediumStories,
+    lowImpactStories,
+    activePoolCount,
+    hiddenCount,
+    canExpand,
+    hasLowImpactFallback,
+    isShowingLowImpactFallback,
+  };
 }
 
 function titlesMatchStrongly(a: NewsStory, b: NewsStory): boolean {
@@ -141,7 +310,20 @@ function preferEnrichedStory(
       impactTier: marketStory.impactTier,
       tone: marketStory.tone,
       whyItMatters: marketStory.whyItMatters,
+      signalTrace: marketStory.signalTrace,
       isLlmEnriched: marketStory.isLlmEnriched || baseStory.isLlmEnriched,
+      articleSummary:
+        marketStory.articleSummary ?? baseStory.articleSummary ?? null,
+      summaryAccessStatus:
+        marketStory.summaryAccessStatus !== 'none'
+          ? marketStory.summaryAccessStatus
+          : baseStory.summaryAccessStatus,
+      summarySource:
+        marketStory.summarySource ?? baseStory.summarySource ?? null,
+      summaryCurationMode:
+        marketStory.summaryCurationMode ?? baseStory.summaryCurationMode ?? null,
+      summaryModelLabel:
+        marketStory.summaryModelLabel ?? baseStory.summaryModelLabel ?? null,
       placementScope:
         marketStory.placementScope === 'both'
           ? 'both'
@@ -211,10 +393,12 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
   let currentProvider = initialProvider;
   let activeMarketPromise: Promise<void> | null = null;
   const activeTickerPromises = new Map<string, Promise<void>>();
+  const activeEarningsPromises = new Map<string, Promise<void>>();
+  const activeStorySummaryPromises = new Map<string, Promise<void>>();
 
   return createStore<NewsState>((set, get) => ({
     marketStories: [],
-    marketBrief: null,
+    marketBriefsByTab: null,
     selectedTab: 'headline',
     selectedStoryId: null,
     isLoadingMarket: false,
@@ -230,12 +414,19 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
     loadingTickerBriefBySymbol: {},
     tickerErrorBySymbol: {},
 
+    tickerEarningsBySymbol: {},
+    loadingEarningsBySymbol: {},
+    earningsErrorBySymbol: {},
+
     serverLlmStatus: {
       serverLlmConfigured: false,
       provider: 'none',
       model: null,
     },
     byokLlmConfig: ByokLlmConfigSchema.parse({}),
+
+    loadingStorySummaryById: {},
+    storySummaryErrorById: {},
 
     loadMarketNews: async (options = {}) => {
       const force = options.force ?? false;
@@ -273,7 +464,8 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
           const currentState = get();
           const visibleForTab = selectStoriesForNewsTab(
             snapshot.stories,
-            currentState.selectedTab
+            currentState.selectedTab,
+            { nowSec: snapshot.fetchedAt }
           );
           const keepSelected =
             currentState.selectedStoryId !== null &&
@@ -296,10 +488,10 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
 
           set({
             marketStories: snapshot.stories,
-            marketBrief: snapshot.brief,
+            marketBriefsByTab: snapshot.briefsByTab,
             selectedStoryId: keepSelected
               ? currentState.selectedStoryId
-              : (visibleForTab[0]?.id ?? null),
+              : null,
             isLoadingMarket: false,
             hasLoadedMarketOnce: true,
             marketFetchedAt: snapshot.fetchedAt,
@@ -308,6 +500,8 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
             isMarketEstimated: snapshot.isEstimated,
             providerId: snapshot.providerId,
             tickerNewsBySymbol: nextTickerNewsBySymbol,
+            loadingStorySummaryById: {},
+            storySummaryErrorById: {},
           });
         } catch (err) {
           set({
@@ -327,6 +521,94 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
 
     refreshMarketNews: async (finnhubApiKey?: string) => {
       await get().loadMarketNews({ force: true, finnhubApiKey });
+    },
+
+    loadStorySummary: async (storyId, options = {}) => {
+      const force = options.force ?? false;
+      const state = get();
+      const story = state.marketStories.find((s) => s.id === storyId);
+      if (!story) {
+        return;
+      }
+
+      if (
+        !force &&
+        story.articleSummary &&
+        story.summaryAccessStatus !== 'none'
+      ) {
+        return;
+      }
+
+      const existingInFlight = activeStorySummaryPromises.get(storyId);
+      if (!force && existingInFlight && state.loadingStorySummaryById[storyId]) {
+        return existingInFlight;
+      }
+
+      set((prev) => ({
+        loadingStorySummaryById: {
+          ...prev.loadingStorySummaryById,
+          [storyId]: true,
+        },
+        storySummaryErrorById: {
+          ...prev.storySummaryErrorById,
+          [storyId]: null,
+        },
+      }));
+
+      let promise: Promise<void> | null = null;
+      promise = (async () => {
+        try {
+          const result = await currentProvider.getStorySummary(story, {
+            byokLlmConfig: get().byokLlmConfig,
+          });
+          const isLlmMode =
+            result.curationMode === 'llm_gemini' ||
+            result.curationMode === 'llm_openai_compatible';
+
+          set((prev) => ({
+            marketStories: prev.marketStories.map((item) =>
+              item.id === storyId
+                ? {
+                    ...item,
+                    articleSummary: result.articleSummary,
+                    whyItMatters: result.whyItMatters,
+                    summaryAccessStatus: result.accessStatus,
+                    summarySource: result.sourceUsed,
+                    summaryCurationMode: result.curationMode,
+                    summaryModelLabel: result.modelLabel,
+                    isLlmEnriched: item.isLlmEnriched || isLlmMode,
+                  }
+                : item
+            ),
+            loadingStorySummaryById: {
+              ...prev.loadingStorySummaryById,
+              [storyId]: false,
+            },
+            storySummaryErrorById: {
+              ...prev.storySummaryErrorById,
+              [storyId]: null,
+            },
+          }));
+        } catch (err) {
+          set((prev) => ({
+            loadingStorySummaryById: {
+              ...prev.loadingStorySummaryById,
+              [storyId]: false,
+            },
+            storySummaryErrorById: {
+              ...prev.storySummaryErrorById,
+              [storyId]: err instanceof Error ? err.message : String(err),
+            },
+          }));
+        } finally {
+          if (activeStorySummaryPromises.get(storyId) === promise) {
+            activeStorySummaryPromises.delete(storyId);
+          }
+        }
+      })();
+
+      activeStorySummaryPromises.set(storyId, promise);
+      return promise;
     },
 
     loadTickerNews: async (rawTicker, options = {}) => {
@@ -415,6 +697,80 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
       })();
 
       activeTickerPromises.set(ticker, promise);
+      return promise;
+    },
+
+    loadTickerEarnings: async (rawTicker, options = {}) => {
+      const ticker = TickerSymbolSchema.parse(rawTicker);
+      const force = options.force ?? false;
+      const state = get();
+
+      if (!force && state.tickerEarningsBySymbol[ticker]) {
+        return;
+      }
+
+      const existingInFlight = activeEarningsPromises.get(ticker);
+      if (!force && existingInFlight && state.loadingEarningsBySymbol[ticker]) {
+        return existingInFlight;
+      }
+
+      if (force) {
+        const clearable = currentProvider as ClearableNewsProvider;
+        if (typeof clearable.clearCache === 'function') {
+          clearable.clearCache(ticker);
+        }
+      }
+
+      set((prev) => ({
+        loadingEarningsBySymbol: {
+          ...prev.loadingEarningsBySymbol,
+          [ticker]: true,
+        },
+        earningsErrorBySymbol: {
+          ...prev.earningsErrorBySymbol,
+          [ticker]: null,
+        },
+      }));
+
+      let promise: Promise<void> | null = null;
+      promise = (async () => {
+        try {
+          const snapshot = await currentProvider.getTickerEarnings(ticker, {
+            finnhubApiKey: options.finnhubApiKey,
+          });
+          set((prev) => ({
+            tickerEarningsBySymbol: {
+              ...prev.tickerEarningsBySymbol,
+              [ticker]: snapshot,
+            },
+            loadingEarningsBySymbol: {
+              ...prev.loadingEarningsBySymbol,
+              [ticker]: false,
+            },
+            earningsErrorBySymbol: {
+              ...prev.earningsErrorBySymbol,
+              [ticker]: null,
+            },
+          }));
+        } catch (err) {
+          set((prev) => ({
+            loadingEarningsBySymbol: {
+              ...prev.loadingEarningsBySymbol,
+              [ticker]: false,
+            },
+            earningsErrorBySymbol: {
+              ...prev.earningsErrorBySymbol,
+              [ticker]: err instanceof Error ? err.message : String(err),
+            },
+          }));
+        } finally {
+          if (activeEarningsPromises.get(ticker) === promise) {
+            activeEarningsPromises.delete(ticker);
+          }
+        }
+      })();
+
+      activeEarningsPromises.set(ticker, promise);
       return promise;
     },
 
@@ -507,17 +863,9 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
     },
 
     setSelectedTab: (tab: NewsTabId) => {
-      const { marketStories, selectedStoryId } = get();
-      const visible = selectStoriesForNewsTab(marketStories, tab);
-      const keepSelected =
-        selectedStoryId !== null &&
-        visible.some((s) => s.id === selectedStoryId);
-
       set({
         selectedTab: tab,
-        selectedStoryId: keepSelected
-          ? selectedStoryId
-          : (visible[0]?.id ?? null),
+        selectedStoryId: null,
       });
     },
 

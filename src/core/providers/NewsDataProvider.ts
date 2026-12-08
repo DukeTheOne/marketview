@@ -4,6 +4,8 @@ import type {
   LlmTickerBriefResponse,
   MarketNewsSnapshot,
   NewsStory,
+  StorySummaryResult,
+  TickerEarningsSnapshot,
   TickerNewsSnapshot,
 } from '../schemas/news';
 
@@ -23,10 +25,18 @@ export interface NewsDataProvider {
     ticker: string,
     options?: NewsQueryOptions
   ): Promise<TickerNewsSnapshot>;
+  getTickerEarnings(
+    ticker: string,
+    options?: NewsQueryOptions
+  ): Promise<TickerEarningsSnapshot>;
   getLlmStatus(): Promise<LlmServerStatus>;
   generateTickerAiBrief(
     ticker: string,
     stories: readonly NewsStory[],
     byokLlmConfig?: ByokLlmConfig | null
   ): Promise<LlmTickerBriefResponse | null>;
+  getStorySummary(
+    story: NewsStory,
+    options?: NewsQueryOptions
+  ): Promise<StorySummaryResult>;
 }

@@ -367,9 +367,12 @@ export function App() {
       setActiveViewMode(lastChartViewModeRef.current);
       return;
     }
+    if (activeViewMode === 'news') {
+      newsStore.getState().setSelectedStoryId(null);
+    }
     setIsSplitPanelOpen(false);
     setActiveViewMode('macro');
-  }, [activeViewMode]);
+  }, [activeViewMode, newsStore]);
 
   const handleExitMacroView = useCallback(() => {
     setActiveViewMode((prev) =>
@@ -379,27 +382,40 @@ export function App() {
 
   const handleToggleNewsView = useCallback(() => {
     if (activeViewMode === 'news') {
+      newsStore.getState().setSelectedStoryId(null);
       setActiveViewMode(lastChartViewModeRef.current);
       return;
     }
     setIsSplitPanelOpen(false);
     setActiveViewMode('news');
-  }, [activeViewMode]);
+  }, [activeViewMode, newsStore]);
 
   const handleExitNewsView = useCallback(() => {
+    newsStore.getState().setSelectedStoryId(null);
     setActiveViewMode((prev) =>
       prev === 'news' ? lastChartViewModeRef.current : prev
     );
-  }, []);
+  }, [newsStore]);
+
+  const handleEscapeNewsView = useCallback(() => {
+    if (newsStore.getState().selectedStoryId !== null) {
+      newsStore.getState().setSelectedStoryId(null);
+      return;
+    }
+    handleExitNewsView();
+  }, [newsStore, handleExitNewsView]);
 
   const handleToggleSplitPanel = useCallback(() => {
     if (activeViewMode === 'macro' || activeViewMode === 'news') {
+      if (activeViewMode === 'news') {
+        newsStore.getState().setSelectedStoryId(null);
+      }
       setActiveViewMode(lastChartViewModeRef.current);
       setIsSplitPanelOpen(true);
       return;
     }
     setIsSplitPanelOpen((prev) => !prev);
-  }, [activeViewMode]);
+  }, [activeViewMode, newsStore]);
 
   const handleSelectTickerFromNews = useCallback(
     (ticker: string) => {
@@ -407,9 +423,10 @@ export function App() {
       void preferencesStore
         .getState()
         .updatePreferences({ activeTicker: ticker });
+      newsStore.getState().setSelectedStoryId(null);
       setActiveViewMode(lastChartViewModeRef.current);
     },
-    [marketStore, preferencesStore]
+    [marketStore, preferencesStore, newsStore]
   );
 
   const handleSelectCoTickerFromSplitPanel = useCallback(
@@ -423,16 +440,18 @@ export function App() {
   );
 
   const handleSelectDaily1D = useCallback(() => {
+    newsStore.getState().setSelectedStoryId(null);
     setActiveViewMode('daily_1d');
-  }, []);
+  }, [newsStore]);
 
   const handleSelectHistoricalTimeframe = useCallback(
     (tf: Timeframe) => {
+      newsStore.getState().setSelectedStoryId(null);
       setActiveViewMode('historical');
       setFocusRevision((rev) => rev + 1);
       void marketStore.getState().setActiveTimeframe(tf);
     },
-    [marketStore]
+    [marketStore, newsStore]
   );
 
   // Minimalist Keyboard-First Workflow Shortcuts
@@ -447,7 +466,7 @@ export function App() {
     onToggleMacroView: handleToggleMacroView,
     onExitMacroView: handleExitMacroView,
     onToggleNewsView: handleToggleNewsView,
-    onExitNewsView: handleExitNewsView,
+    onExitNewsView: handleEscapeNewsView,
   });
 
   useEffect(() => {
@@ -633,6 +652,9 @@ export function App() {
               .getState()
               .updatePreferences({ activeTicker: ticker });
             if (activeViewMode === 'macro' || activeViewMode === 'news') {
+              if (activeViewMode === 'news') {
+                newsStore.getState().setSelectedStoryId(null);
+              }
               setActiveViewMode(lastChartViewModeRef.current);
             }
           }}
@@ -645,6 +667,9 @@ export function App() {
               .getState()
               .updatePreferences({ activeTicker: ticker });
             if (activeViewMode === 'macro' || activeViewMode === 'news') {
+              if (activeViewMode === 'news') {
+                newsStore.getState().setSelectedStoryId(null);
+              }
               setActiveViewMode(lastChartViewModeRef.current);
             }
           }}

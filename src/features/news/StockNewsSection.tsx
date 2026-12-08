@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import {
   ExternalLink,
   Newspaper,
@@ -6,7 +6,11 @@ import {
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import type { NewsStore } from '../../core/stores/newsStore';
+import {
+  DEFAULT_TICKER_NEWS_COLLAPSED_LIMIT,
+  selectTickerNewsForDisplay,
+  type NewsStore,
+} from '../../core/stores/newsStore';
 import {
   formatNewsTimestamp,
   getCatalystLabel,
@@ -47,6 +51,15 @@ export function StockNewsSection({
   const isLoadingBrief = loadingTickerBriefBySymbol[normalizedTicker] ?? false;
   const error = tickerErrorBySymbol[normalizedTicker] ?? null;
 
+  const [expandedTicker, setExpandedTicker] = useState<string | null>(null);
+  const [lowImpactFallbackTicker, setLowImpactFallbackTicker] = useState<
+    string | null
+  >(null);
+
+  const isExpanded = expandedTicker === normalizedTicker;
+  const includeLowImpactFallback =
+    lowImpactFallbackTicker === normalizedTicker;
+
   useEffect(() => {
     void newsStore
       .getState()
@@ -54,6 +67,11 @@ export function StockNewsSection({
   }, [newsStore, normalizedTicker, finnhubApiKey]);
 
   const stories = snapshot?.stories ?? [];
+  const selection = selectTickerNewsForDisplay(stories, {
+    maxCollapsedCount: DEFAULT_TICKER_NEWS_COLLAPSED_LIMIT,
+    isExpanded,
+    includeLowImpactFallback,
+  });
   const hasByok =
     byokLlmConfig.enabled && byokLlmConfig.apiKey.trim().length > 0;
   const canUseAiBrief = serverLlmStatus.serverLlmConfigured || hasByok;
@@ -71,9 +89,9 @@ export function StockNewsSection({
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
             News &amp; Catalysts
           </h3>
-          {stories.length > 0 && (
+          {selection.activePoolCount > 0 && (
             <span className="rounded-full bg-slate-800 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-slate-300">
-              {stories.length}
+              {selection.activePoolCount}
             </span>
           )}
           {snapshot?.isEstimated && (
@@ -193,9 +211,45 @@ export function StockNewsSection({
         >
           No recent catalyst headlines found for {normalizedTicker}.
         </div>
+      ) : selection.visibleStories.length === 0 &&
+        selection.hasLowImpactFallback ? (
+        <div
+          data-testid="stock-news-filtered-empty"
+          className="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-center text-xs text-slate-500"
+        >
+          <span>
+            No critical, high, or notable news for {normalizedTicker} right now.
+          </span>
+          <button
+            type="button"
+            data-testid="stock-news-show-low-impact-btn"
+            onClick={() => setLowImpactFallbackTicker(normalizedTicker)}
+            className="rounded-md border border-slate-800 bg-slate-950/70 px-2.5 py-1 font-mono text-[10px] font-semibold text-slate-300 transition hover:border-slate-700 hover:text-white"
+          >
+            Show {selection.lowImpactStories.length} routine{' '}
+            {selection.lowImpactStories.length === 1 ? 'headline' : 'headlines'}
+          </button>
+        </div>
       ) : (
         <div className="flex flex-col gap-2">
-          {stories.map((story) => {
+          {selection.isShowingLowImpactFallback && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-950/60 px-2.5 py-1.5 font-mono text-[10px] text-slate-400">
+              <span>Showing routine headlines</span>
+              <button
+                type="button"
+                data-testid="stock-news-hide-low-impact-btn"
+                onClick={() => {
+                  setLowImpactFallbackTicker(null);
+                  setExpandedTicker(null);
+                }}
+                className="font-semibold text-sky-400 transition hover:text-sky-300"
+              >
+                Hide
+              </button>
+            </div>
+          )}
+
+          {selection.visibleStories.map((story) => {
             const toneInfo = getToneBadgeInfo(story.tone);
             const coTickers = story.relatedTickers.filter(
               (t) => t !== normalizedTicker
@@ -212,6 +266,7 @@ export function StockNewsSection({
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex flex-wrap items-center gap-1">
                     <span
+                      title={`Why ${getImpactLabel(story.impactTier)}: ${story.signalTrace}`}
                       className={`rounded border px-1.5 py-0.2 font-mono text-[9px] font-bold uppercase ${getImpactBadgeClass(
                         story.impactTier
                       )}`}
@@ -289,6 +344,25 @@ export function StockNewsSection({
               </article>
             );
           })}
+
+          {selection.canExpand && (
+            <button
+              type="button"
+              data-testid={
+                isExpanded
+                  ? 'stock-news-show-less-btn'
+                  : 'stock-news-show-more-btn'
+              }
+              onClick={() =>
+                setExpandedTicker(isExpanded ? null : normalizedTicker)
+              }
+              className="w-full rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-1.5 text-center font-mono text-[11px] font-semibold text-slate-300 transition hover:border-slate-700 hover:bg-slate-900 hover:text-white"
+            >
+              {isExpanded
+                ? 'Show less'
+                : `··· Show more (${selection.hiddenCount} more)`}
+            </button>
+          )}
         </div>
       )}
     </section>

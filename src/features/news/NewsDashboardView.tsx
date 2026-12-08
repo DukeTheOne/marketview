@@ -1,13 +1,19 @@
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ArrowLeft,
+  ChevronRight,
   Newspaper,
   RefreshCw,
-  Sparkles,
-  TrendingUp,
 } from 'lucide-react';
-import { NEWS_TAB_CATALOG, type NewsTabId } from '../../core/schemas/news';
 import {
+  NEWS_TAB_CATALOG,
+  type NewsStory,
+  type NewsTabId,
+} from '../../core/schemas/news';
+import {
+  DEFAULT_MARKET_NEWS_COLLAPSED_LIMIT,
+  selectBriefForNewsTab,
+  selectMarketNewsForDisplay,
   selectStoriesForNewsTab,
   type NewsStore,
 } from '../../core/stores/newsStore';
@@ -23,7 +29,6 @@ import {
   getCatalystLabel,
   getImpactBadgeClass,
   getImpactLabel,
-  getToneBadgeInfo,
 } from './NewsStoryInspector';
 
 export interface NewsDashboardViewProps {
@@ -33,6 +38,53 @@ export interface NewsDashboardViewProps {
   onBackToChart: () => void;
 }
 
+function StoryMetaRight({
+  story,
+  onSelectTicker,
+}: {
+  story: NewsStory;
+  onSelectTicker: (ticker: string) => void;
+}) {
+  return (
+    <div className="flex shrink-0 items-center gap-2">
+      {story.relatedTickers.length > 0 && (
+        <div className="hidden items-center gap-1 sm:flex">
+          {story.relatedTickers.slice(0, 3).map((sym) => (
+            <button
+              key={sym}
+              type="button"
+              data-testid={`news-card-ticker-${sym}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectTicker(sym);
+              }}
+              title={`Open ${sym} chart`}
+              className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.2 font-mono text-[10px] font-bold text-emerald-300 transition hover:border-emerald-400 hover:bg-emerald-500/20 hover:text-white"
+            >
+              {sym}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="flex items-center gap-1.5 whitespace-nowrap font-mono text-[10px] text-slate-400">
+        <span className="font-semibold text-slate-300">
+          {story.primarySource}
+        </span>
+        {story.sourceCount > 1 && (
+          <span className="rounded bg-slate-800 px-1 py-0.2 text-[9px] font-semibold text-sky-300">
+            +{story.sourceCount - 1}
+          </span>
+        )}
+        <span>·</span>
+        <span>{formatNewsTimestamp(story.publishedAt)}</span>
+      </div>
+
+      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+    </div>
+  );
+}
+
 export function NewsDashboardView({
   newsStore,
   finnhubApiKey,
@@ -40,10 +92,11 @@ export function NewsDashboardView({
   onBackToChart,
 }: NewsDashboardViewProps) {
   const [isAiSettingsOpen, setIsAiSettingsOpen] = useState(false);
+  const [expandedTab, setExpandedTab] = useState<NewsTabId | null>(null);
 
   const {
     marketStories,
-    marketBrief,
+    marketBriefsByTab,
     selectedTab,
     selectedStoryId,
     isLoadingMarket,
@@ -53,10 +106,17 @@ export function NewsDashboardView({
     isMarketEstimated,
     serverLlmStatus,
     byokLlmConfig,
+    loadingStorySummaryById,
+    storySummaryErrorById,
   } = useSyncExternalStore(
     newsStore.subscribe,
     newsStore.getState,
     newsStore.getState
+  );
+
+  const referenceNowSec = useMemo(
+    () => marketFetchedAt ?? Math.floor(Date.now() / 1000),
+    [marketFetchedAt]
   );
 
   const tabCounts = useMemo(() => {
@@ -70,27 +130,118 @@ export function NewsDashboardView({
       consumer_industrial: 0,
     };
     for (const tab of NEWS_TAB_CATALOG) {
-      counts[tab.id] = selectStoriesForNewsTab(marketStories, tab.id).length;
+      counts[tab.id] = selectStoriesForNewsTab(marketStories, tab.id, {
+        nowSec: referenceNowSec,
+      }).length;
     }
     return counts;
-  }, [marketStories]);
+  }, [marketStories, referenceNowSec]);
 
-  const visibleStories = useMemo(
-    () => selectStoriesForNewsTab(marketStories, selectedTab),
-    [marketStories, selectedTab]
+  const isFeedExpanded = expandedTab === selectedTab;
+
+  const feedSelection = useMemo(
+    () =>
+      selectMarketNewsForDisplay(marketStories, selectedTab, {
+        nowSec: referenceNowSec,
+        maxCollapsedCount: DEFAULT_MARKET_NEWS_COLLAPSED_LIMIT,
+        isExpanded: isFeedExpanded,
+      }),
+    [marketStories, selectedTab, referenceNowSec, isFeedExpanded]
   );
 
-  const selectedStory = useMemo(() => {
-    if (visibleStories.length === 0) return null;
+  const activeBrief = useMemo(
+    () => selectBriefForNewsTab(marketBriefsByTab, selectedTab),
+    [marketBriefsByTab, selectedTab]
+  );
+
+  const activeStory = useMemo(() => {
+    if (!selectedStoryId) return null;
     return (
-      visibleStories.find((s) => s.id === selectedStoryId) ??
-      visibleStories[0] ??
+      feedSelection.allEligibleStories.find((s) => s.id === selectedStoryId) ??
       null
     );
-  }, [visibleStories, selectedStoryId]);
+  }, [feedSelection.allEligibleStories, selectedStoryId]);
+
+  const activeTabMeta = useMemo(
+    () => NEWS_TAB_CATALOG.find((t) => t.id === selectedTab),
+    [selectedTab]
+  );
+
+  useEffect(() => {
+    if (
+      activeStory &&
+      activeStory.summaryAccessStatus === 'none' &&
+      !loadingStorySummaryById[activeStory.id] &&
+      !storySummaryErrorById[activeStory.id]
+    ) {
+      void newsStore.getState().loadStorySummary(activeStory.id);
+    }
+  }, [activeStory, loadingStorySummaryById, storySummaryErrorById, newsStore]);
 
   const hasByokEnabled =
     byokLlmConfig.enabled && byokLlmConfig.apiKey.trim().length > 0;
+
+  if (activeStory !== null) {
+    return (
+      <div
+        data-testid="news-dashboard-view"
+        className="flex flex-1 min-h-0 flex-col overflow-hidden bg-slate-950 text-slate-100"
+      >
+        {/* Slim Story Detail Header Bar */}
+        <header
+          data-testid="news-detail-header"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/50 px-3 py-2"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              data-testid="news-detail-back-btn"
+              onClick={() => newsStore.getState().setSelectedStoryId(null)}
+              className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-100 transition hover:border-sky-500/50 hover:bg-slate-800 hover:text-white"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Back to News</span>
+            </button>
+            {activeTabMeta && (
+              <span className="hidden truncate font-mono text-[11px] text-slate-400 sm:inline">
+                · {activeTabMeta.label}
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            data-testid="news-back-to-chart-btn"
+            onClick={onBackToChart}
+            className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white"
+          >
+            <ArrowLeft className="h-3 w-3" />
+            <span>Chart</span>
+          </button>
+        </header>
+
+        {/* Centered Full-Page Story Detail */}
+        <div
+          data-testid="news-detail-page"
+          className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5"
+        >
+          <div className="mx-auto w-full max-w-4xl">
+            <NewsStoryInspector
+              story={activeStory}
+              onSelectTicker={onSelectTicker}
+              isLoadingSummary={Boolean(loadingStorySummaryById[activeStory.id])}
+              summaryError={storySummaryErrorById[activeStory.id] ?? null}
+              onRetrySummary={() =>
+                void newsStore
+                  .getState()
+                  .loadStorySummary(activeStory.id, { force: true })
+              }
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -198,51 +349,47 @@ export function NewsDashboardView({
           <div className="flex flex-col items-center gap-3 text-slate-400">
             <RefreshCw className="h-6 w-6 animate-spin text-sky-400" />
             <span className="font-mono text-xs">
-              Clustering market news and scoring catalysts...
+              Fetching market news, critical articles, and daily briefs...
             </span>
           </div>
         </div>
       ) : (
         <div className="flex flex-1 min-h-0 flex-col overflow-hidden p-3 gap-2.5">
-          {/* Top Market Brief Strip */}
+          {/* Top Category Daily Brief Strip */}
           <NewsBriefStrip
-            brief={marketBrief}
+            brief={activeBrief}
+            tabLabel={activeTabMeta?.label ?? 'Headline'}
             isEstimated={isMarketEstimated}
             curationNotice={curationNotice}
             hasByokEnabled={hasByokEnabled}
             onOpenAiSettings={() => setIsAiSettingsOpen(true)}
           />
 
-          {/* Master-Detail Split Layout */}
-          <div className="grid flex-1 min-h-0 grid-cols-1 gap-3 lg:grid-cols-[minmax(360px,46%)_1fr]">
-            {/* Left Pane: Ranked Story Feed */}
-            <section
-              data-testid="news-story-feed"
-              aria-label="Ranked news story feed"
-              className="flex min-h-0 flex-col gap-2 overflow-y-auto pr-0.5"
-            >
-              {visibleStories.length === 0 ? (
+          {/* Unified Single-Line Ranked Story List (48h Freshness) */}
+          <section
+            data-testid="news-story-feed"
+            aria-label="Ranked news story feed"
+            className="flex flex-1 min-h-0 flex-col overflow-y-auto"
+          >
+            {feedSelection.visibleCount === 0 ? (
+              <div
+                data-testid="news-tab-empty"
+                className="flex flex-1 flex-col items-center justify-center rounded-xl border border-slate-800/80 bg-slate-900/30 p-6 text-center text-xs text-slate-500"
+              >
+                No actionable stories in the last 48 hours for this topic.
+              </div>
+            ) : (
+              <div className="space-y-3">
                 <div
-                  data-testid="news-tab-empty"
-                  className="flex flex-1 flex-col items-center justify-center rounded-xl border border-slate-800/80 bg-slate-900/30 p-6 text-center text-xs text-slate-500"
+                  data-testid="news-unified-list"
+                  className="divide-y divide-slate-800/70 rounded-xl border border-slate-800/80 bg-slate-900/40"
                 >
-                  No high-signal stories matched this topic yet.
-                </div>
-              ) : (
-                visibleStories.map((story) => {
-                  const isSelected = selectedStory?.id === story.id;
-                  const toneInfo = getToneBadgeInfo(story.tone);
-                  const isPromoted =
-                    story.isSystemicPromotion ||
-                    story.placementScope === 'both';
-
-                  return (
+                  {feedSelection.visibleStories.map((story) => (
                     <div
                       key={story.id}
                       role="button"
                       tabIndex={0}
                       data-testid={`news-story-card-${story.id}`}
-                      aria-pressed={isSelected}
                       onClick={() =>
                         newsStore.getState().setSelectedStoryId(story.id)
                       }
@@ -252,106 +399,57 @@ export function NewsDashboardView({
                           newsStore.getState().setSelectedStoryId(story.id);
                         }
                       }}
-                      className={`flex cursor-pointer flex-col gap-1.5 rounded-xl border p-3 text-left transition ${
-                        isSelected
-                          ? 'border-sky-500/50 bg-sky-500/10 shadow-sm'
-                          : 'border-slate-800/80 bg-slate-900/45 hover:border-slate-700 hover:bg-slate-900/75'
-                      }`}
+                      className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition hover:bg-slate-800/50"
                     >
-                      {/* Top Meta Badges */}
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <div className="flex flex-wrap items-center gap-1">
-                          <span
-                            className={`rounded border px-1.5 py-0.2 font-mono text-[9px] font-bold uppercase ${getImpactBadgeClass(
-                              story.impactTier
-                            )}`}
-                          >
-                            {getImpactLabel(story.impactTier)}
-                          </span>
-                          <span className="rounded border border-slate-700/80 bg-slate-800/70 px-1.5 py-0.2 font-mono text-[9px] font-medium text-slate-300">
-                            {getCatalystLabel(story.catalyst)}
-                          </span>
-                          {isPromoted && (
-                            <span
-                              data-testid={`news-card-sector-mover-${story.id}`}
-                              className="inline-flex items-center gap-0.5 rounded border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.2 font-mono text-[9px] font-semibold text-sky-300"
-                            >
-                              <TrendingUp className="h-2.5 w-2.5" />
-                              <span>Sector Mover</span>
-                            </span>
-                          )}
-                          {story.isLlmEnriched && (
-                            <span className="inline-flex items-center gap-0.5 rounded border border-violet-500/35 bg-violet-500/15 px-1.5 py-0.2 font-mono text-[9px] font-semibold text-violet-300">
-                              <Sparkles className="h-2.5 w-2.5" />
-                              <span>AI</span>
-                            </span>
-                          )}
-                        </div>
-
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
                         <span
-                          className={`rounded border px-1.5 py-0.2 font-mono text-[9px] font-semibold ${toneInfo.className}`}
+                          title={`Why ${getImpactLabel(story.impactTier)}: ${story.signalTrace}`}
+                          className={`shrink-0 rounded border px-1.5 py-0.2 font-mono text-[9px] font-bold uppercase ${getImpactBadgeClass(
+                            story.impactTier
+                          )}`}
                         >
-                          {toneInfo.label}
+                          {getImpactLabel(story.impactTier)}
+                        </span>
+                        <span className="hidden shrink-0 rounded border border-slate-700/80 bg-slate-800/70 px-1.5 py-0.2 font-mono text-[9px] font-medium text-slate-300 sm:inline-block">
+                          {getCatalystLabel(story.catalyst)}
+                        </span>
+                        <span
+                          title={story.title}
+                          className="truncate text-xs font-semibold text-slate-100 sm:text-[13px]"
+                        >
+                          {story.title}
                         </span>
                       </div>
 
-                      {/* Headline */}
-                      <h3 className="text-xs font-bold leading-snug text-slate-100 sm:text-[13px]">
-                        {story.title}
-                      </h3>
-
-                      {/* Why It Matters 1-Line Takeaway */}
-                      <p className="line-clamp-2 text-[11px] leading-snug text-slate-300">
-                        {story.whyItMatters}
-                      </p>
-
-                      {/* Bottom Source Cluster + Clickable Ticker Pills */}
-                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                        <div className="flex items-center gap-1.5 font-mono text-[10px] text-slate-400">
-                          <span className="font-semibold text-slate-300">
-                            {story.primarySource}
-                          </span>
-                          {story.sourceCount > 1 && (
-                            <span className="rounded bg-slate-800 px-1 py-0.2 text-[9px] font-semibold text-sky-300">
-                              +{story.sourceCount - 1}
-                            </span>
-                          )}
-                          <span>·</span>
-                          <span>{formatNewsTimestamp(story.publishedAt)}</span>
-                        </div>
-
-                        {story.relatedTickers.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1">
-                            {story.relatedTickers.slice(0, 4).map((sym) => (
-                              <button
-                                key={sym}
-                                type="button"
-                                data-testid={`news-card-ticker-${sym}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onSelectTicker(sym);
-                                }}
-                                title={`Open ${sym} chart`}
-                                className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.2 font-mono text-[10px] font-bold text-emerald-300 transition hover:border-emerald-400 hover:bg-emerald-500/20 hover:text-white"
-                              >
-                                {sym}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
+                      <StoryMetaRight
+                        story={story}
+                        onSelectTicker={onSelectTicker}
+                      />
                     </div>
-                  );
-                })
-              )}
-            </section>
+                  ))}
+                </div>
 
-            {/* Right Pane: Selected Story Inspector */}
-            <NewsStoryInspector
-              story={selectedStory}
-              onSelectTicker={onSelectTicker}
-            />
-          </div>
+                {feedSelection.canExpand && (
+                  <button
+                    type="button"
+                    data-testid={
+                      isFeedExpanded
+                        ? 'news-feed-show-less-btn'
+                        : 'news-feed-show-more-btn'
+                    }
+                    onClick={() =>
+                      setExpandedTab(isFeedExpanded ? null : selectedTab)
+                    }
+                    className="w-full rounded-lg border border-slate-800/80 bg-slate-900/50 px-3 py-1.5 text-center font-mono text-[11px] font-semibold text-slate-300 transition hover:border-slate-700 hover:bg-slate-800/60 hover:text-white"
+                  >
+                    {isFeedExpanded
+                      ? 'Show less'
+                      : `··· Show more (${feedSelection.hiddenCount} more)`}
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
         </div>
       )}
 

@@ -5,6 +5,8 @@ import type {
   LlmTickerBriefResponse,
   MarketNewsSnapshot,
   NewsStory,
+  StorySummaryResult,
+  TickerEarningsSnapshot,
   TickerNewsSnapshot,
 } from '../schemas/news';
 import type { NewsDataProvider, NewsQueryOptions } from './NewsDataProvider';
@@ -46,6 +48,18 @@ export class ResilientNewsDataProvider implements NewsDataProvider {
     }
   }
 
+  public async getTickerEarnings(
+    rawTicker: string,
+    options?: NewsQueryOptions
+  ): Promise<TickerEarningsSnapshot> {
+    const ticker = TickerSymbolSchema.parse(rawTicker);
+    try {
+      return await this.primary.getTickerEarnings(ticker, options);
+    } catch {
+      return this.fallback.getTickerEarnings(ticker, options);
+    }
+  }
+
   public async getLlmStatus(): Promise<LlmServerStatus> {
     try {
       return await this.primary.getLlmStatus();
@@ -72,6 +86,17 @@ export class ResilientNewsDataProvider implements NewsDataProvider {
         stories,
         byokLlmConfig
       );
+    }
+  }
+
+  public async getStorySummary(
+    story: NewsStory,
+    options?: NewsQueryOptions
+  ): Promise<StorySummaryResult> {
+    try {
+      return await this.primary.getStorySummary(story, options);
+    } catch {
+      return this.fallback.getStorySummary(story, options);
     }
   }
 }

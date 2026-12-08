@@ -1,20 +1,31 @@
 import { TickerSymbolSchema, type TickerSymbol } from '../schemas/market';
 import {
-  MarketNewsBriefSchema,
+  CategoryNewsBriefSchema,
+  MarketNewsBriefsByTabSchema,
+  NEWS_TAB_CATALOG,
   NewsStorySchema,
+  type BatchArticleExtractItem,
+  type CategoryNewsBrief,
   type LlmMarketCurationResponse,
-  type MarketNewsBrief,
+  type MarketNewsBriefsByTab,
+  type NewsBriefTone,
   type NewsCatalystType,
   type NewsClusterSource,
   type NewsImpactTier,
   type NewsPlacementScope,
   type NewsSector,
   type NewsStory,
+  type NewsTabId,
   type NewsTone,
   type RawNewsArticle,
 } from '../schemas/news';
 
 export const DEFAULT_CLUSTER_HORIZON_SEC = 6 * 3600; // 21,600s (6 hours)
+export const DEFAULT_BRIEF_LOOKBACK_SEC = 24 * 3600; // 86,400s (strict 24h daily brief)
+export const DEFAULT_FEED_MAX_AGE_SEC = 48 * 3600; // 172,800s (48h Market News feed cap)
+export const MAX_LLM_CURATION_CANDIDATES = 36;
+export const MAX_PREFETCH_ARTICLES = 6;
+export const MAX_EXTRACTED_EXCERPT_CHARS = 1_100;
 
 const NOISE_HEADLINE_PATTERNS: readonly RegExp[] = [
   /\b\d+\s+(?:stocks?|etfs?|dividend stocks?)\s+to\s+(?:buy|sell|avoid|own|watch)\b/i,
@@ -706,7 +717,57 @@ export function determinePlacementScope(params: {
   };
 }
 
+export const IMPACT_TIER_SCORE_BANDS: Readonly<
+  Record<NewsImpactTier, { min: number; max: number }>
+> = {
+  critical: { min: 82, max: 100 },
+  high: { min: 64, max: 81 },
+  notable: { min: 45, max: 63 },
+  routine: { min: 25, max: 44 },
+  noise: { min: 0, max: 24 },
+};
+
+export function isActionableImpactTier(tier: NewsImpactTier): boolean {
+  return tier === 'critical' || tier === 'high' || tier === 'notable';
+}
+
+export function scoreToImpactTier(score: number): NewsImpactTier {
+  if (score >= 82) return 'critical';
+  if (score >= 64) return 'high';
+  if (score >= 45) return 'notable';
+  if (score >= 25) return 'routine';
+  return 'noise';
+}
+
+/**
+ * Clamps or linearly projects an existing 0..100 score into the target tier's
+ * [min, max] band so sorting by importanceScore ALWAYS respects impactTier rank.
+ */
+export function syncScoreToImpactTier(
+  currentScore: number,
+  targetTier: NewsImpactTier
+): number {
+  const band = IMPACT_TIER_SCORE_BANDS[targetTier];
+  if (currentScore >= band.min && currentScore <= band.max) {
+    return currentScore;
+  }
+  const normalized = Math.max(0, Math.min(100, currentScore)) / 100;
+  const projected = Math.round(band.min + normalized * (band.max - band.min));
+  return Math.max(band.min, Math.min(band.max, projected));
+}
+
+const SHOCK_HEADLINE_REGEX =
+  /(?:\b(?:fomc|rate cut|rate hike|emergency|cpi|pce|nonfarm payrolls|jobs report|tariffs?|sanctions?|antitrust|fda approval|fda clears|beats? estimates|eps beat|revenue beat|misses? estimates|raises? (?:full-year |annual )?(?:guidance|outlook|forecast)|cuts? (?:full-year |annual )?(?:guidance|outlook|forecast)|acquires?|acquisition|merger|buyout|sec charges|doj)\b|\$\d+(?:\.\d+)?\s*billion\b)/i;
+
+const ROUTINE_UPDATE_REGEX =
+  /\b(guidelines|icon|minor|routine|administrative|investor presentation|conference call schedule|rings? (?:opening|closing) bell)\b/i;
+
+export function hasShockHeadlineSignal(title: string, summary = ''): boolean {
+  return SHOCK_HEADLINE_REGEX.test(`${title} ${summary}`);
+}
+
 function computeImportanceScore(params: {
+  isOfficialFeed: boolean;
   sourceTier: 1 | 2;
   sourceCount: number;
   catalyst: NewsCatalystType;
@@ -714,46 +775,50 @@ function computeImportanceScore(params: {
   publishedAt: number;
   nowSec: number;
   isNoise: boolean;
+  hasShock: boolean;
+  isRoutine: boolean;
 }): number {
-  let score = params.sourceTier === 1 ? 22 : 12;
+  let score = params.isOfficialFeed ? 32 : params.sourceTier === 1 ? 24 : 18;
 
   if (params.sourceCount >= 4) {
-    score += 42;
-  } else if (params.sourceCount === 3) {
     score += 34;
+  } else if (params.sourceCount === 3) {
+    score += 28;
   } else if (params.sourceCount === 2) {
-    score += 22;
+    score += 16;
   }
 
   switch (params.catalyst) {
     case 'central_bank':
     case 'macro_release':
-    case 'geopolitics':
-      score += 24;
+      score += 28;
       break;
+    case 'geopolitics':
     case 'deal_ma':
     case 'regulatory':
-      score += 20;
-      break;
     case 'earnings':
     case 'guidance':
-      score += 16;
+      score += 22;
       break;
     case 'market_move':
     case 'sector_trend':
-      score += 12;
+      score += 14;
       break;
     case 'product_launch':
     case 'analyst_action':
-      score += 8;
+      score += 11;
       break;
+  }
+
+  if (params.hasShock) {
+    score += 12;
   }
 
   const bellwetherCount = params.relatedTickers.filter((t) =>
     BELLWETHER_TICKERS.has(t)
   ).length;
   if (bellwetherCount >= 2) {
-    score += 14;
+    score += 12;
   } else if (bellwetherCount === 1) {
     score += 6;
   }
@@ -764,65 +829,416 @@ function computeImportanceScore(params: {
   } else if (ageSec < 12 * 3600) {
     score += 6;
   } else if (ageSec < 24 * 3600) {
-    score += 2;
+    score += 3;
   } else if (ageSec > 48 * 3600) {
     score -= 12;
   }
 
   if (params.isNoise) {
-    score -= 45;
+    score = Math.min(24, score - 55);
+  } else if (params.isRoutine) {
+    score -= 12;
   }
 
   return Math.max(0, Math.min(100, score));
 }
 
-function scoreToImpactTier(score: number): NewsImpactTier {
-  if (score >= 68) {
-    return 'high';
-  }
-  if (score >= 42) {
-    return 'medium';
-  }
-  return 'low';
+const META_FILLER_PATTERNS: readonly RegExp[] = [
+  /coverage over the (?:last|past) 24 hours/i,
+  /^(?:broad market|macro\s*&\s*policy|tech\s*&\s*ai|finance|healthcare|energy|consumer\s*&\s*ind\.?)\s+coverage\b/i,
+  /^over the (?:last|past) 24 hours,?\s*(?:coverage|market coverage|news)\b/i,
+  /^today'?s\s+(?:news|coverage|market coverage)\s+(?:leans|skews|reflects|centers)\b/i,
+  /\breported by a primary financial outlet\b/i,
+  /\bcorroborated across \d+ outlets?\b/i,
+];
+
+const BOILERPLATE_SENTENCE_PATTERNS: readonly RegExp[] = [
+  /^(?:sign up|subscribe|read more|watch now|watch live|click here|follow us|get the latest|download the|more from|related:|advertisement|sponsored|cookie|privacy policy|terms of use|all rights reserved|copyright|photo:|image:|courtesy|correction:|editor'?s note)/i,
+  /^by\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2}(?:\s*[,|•].*)?$/,
+  /\b(?:newsletter|sign up for|subscribe to|already a subscriber|unlock this article|terms and conditions|privacy notice|cookie preferences)\b/i,
+];
+
+const QUANT_DENSITY_REGEX =
+  /\b\d+(?:\.\d+)?%|\$\d+(?:\.\d+)?(?:\s*(?:billion|million|trillion|bn|mn|b|m))?|\b\d+(?:\.\d+)?\s*(?:bps|basis points?)\b|\bQ[1-4]\b|\b20\d{2}\b/gi;
+
+const ACTION_VERB_REGEX =
+  /\b(?:announced|reported|cut|cuts|raised|raises|approved|forecast|forecasts|fell|surged|warned|beat|missed|agreed|acquired|launched|expanded|maintained|held|projected|expects|guidance|outlook|revenue|profit|margin|yields?)\b/gi;
+
+const ANCHOR_PHRASE_PATTERNS: readonly RegExp[] = [
+  /\$\d+(?:\.\d+)?(?:\s*(?:billion|million|trillion|bn|mn))?/i,
+  /\b\d+(?:\.\d+)?\s*(?:bps|basis points?)\b/i,
+  /\b\d+(?:\.\d+)?%/,
+  /\bQ[1-4]\s+(?:revenue|eps|earnings|profit|guidance|outlook)\b/i,
+  /\b(?:rate cuts?|rate hikes?|tariffs?|fda approval|buyback|acquisition|merger|guidance)\b/i,
+];
+
+function normalizeForComparison(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
-function buildDeterministicWhyItMatters(params: {
+/**
+ * Returns true if a candidate sentence is effectively a duplicate or trivial echo of the headline
+ * (normalized substring match OR canonical token Jaccard >= 0.72 OR >= 85% of sentence tokens inside headline).
+ */
+export function isNearDuplicateOfHeadline(
+  sentence: string,
+  title: string
+): boolean {
+  const normSentence = normalizeForComparison(sentence);
+  const normTitle = normalizeForComparison(title);
+  if (!normSentence || !normTitle) {
+    return false;
+  }
+
+  if (normSentence === normTitle) {
+    return true;
+  }
+  if (normSentence.length >= 12 && normTitle.includes(normSentence)) {
+    return true;
+  }
+  if (
+    normTitle.length >= 12 &&
+    normSentence.includes(normTitle) &&
+    normSentence.length <= normTitle.length + 24
+  ) {
+    return true;
+  }
+
+  const sentenceTokens = tokenizeCanonicalTitle(sentence);
+  const titleTokens = tokenizeCanonicalTitle(title);
+  if (sentenceTokens.length === 0 || titleTokens.length === 0) {
+    return false;
+  }
+
+  if (computeTokenJaccard(sentenceTokens, titleTokens) >= 0.72) {
+    return true;
+  }
+
+  const titleSet = new Set(titleTokens);
+  let insideCount = 0;
+  for (const tok of sentenceTokens) {
+    if (titleSet.has(tok)) {
+      insideCount += 1;
+    }
+  }
+  return insideCount / sentenceTokens.length >= 0.85;
+}
+
+/**
+ * Returns true if a sentence starts with or contains banned generic meta-commentary.
+ */
+export function isMetaFillerSentence(sentence: string): boolean {
+  const trimmed = sentence.trim();
+  if (!trimmed) {
+    return false;
+  }
+  return META_FILLER_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+function splitCleanSentences(rawText: string): string[] {
+  const collapsed = rawText.replace(/\s+/g, ' ').trim();
+  if (!collapsed) {
+    return [];
+  }
+
+  // Protect common abbreviations and decimals before splitting
+  const protectedText = collapsed
+    .replace(/\b(U\.S\.|U\.K\.|E\.U\.|Inc\.|Corp\.|Co\.|Ltd\.|Mr\.|Mrs\.|Ms\.|Dr\.|vs\.|No\.|Jan\.|Feb\.|Aug\.|Sept\.|Oct\.|Nov\.|Dec\.)/g, (m) =>
+      m.replace(/\./g, '__DOT__')
+    )
+    .replace(/(\d)\.(\d)/g, '$1__DOT__$2');
+
+  return protectedText
+    .split(/(?<=[.!?])\s+(?=[A-Z0-9$"'(])/)
+    .map((part) => part.replace(/__DOT__/g, '.').trim())
+    .filter(Boolean);
+}
+
+function isBoilerplateSentence(sentence: string): boolean {
+  const trimmed = sentence.trim();
+  if (trimmed.length < 28 || trimmed.length > 380) {
+    return true;
+  }
+  return BOILERPLATE_SENTENCE_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+function ensureTerminalPunctuation(sentence: string): string {
+  const trimmed = sentence.trim();
+  if (!trimmed) return '';
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+function extractConcreteAnchorPhrase(text: string): string | null {
+  for (const pattern of ANCHOR_PHRASE_PATTERNS) {
+    const match = pattern.exec(text);
+    if (match?.[0]) {
+      return match[0].trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds a clean 3-5 sentence prose paragraph from extracted article sentences (or multi-outlet RSS fallback).
+ */
+export function buildExtractiveArticleSummary(params: {
+  title: string;
+  extractedSentences?: readonly string[];
+  extractedText?: string;
+  rssSummary?: string;
+  clusterSourceTitles?: readonly string[];
+  relatedTickers?: readonly TickerSymbol[];
+  targetMinSentences?: number;
+  targetMaxSentences?: number;
+}): string {
+  const targetMin = Math.max(1, params.targetMinSentences ?? 3);
+  const targetMax = Math.max(targetMin, params.targetMaxSentences ?? 5);
+  const relatedTickers = params.relatedTickers ?? [];
+
+  const rawExtracted =
+    params.extractedSentences && params.extractedSentences.length > 0
+      ? [...params.extractedSentences]
+      : splitCleanSentences(params.extractedText ?? '');
+
+  const cleanExtracted = rawExtracted
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter(
+      (s) =>
+        !isBoilerplateSentence(s) &&
+        !isNearDuplicateOfHeadline(s, params.title) &&
+        !isMetaFillerSentence(s)
+    );
+
+  const rawRss = splitCleanSentences(params.rssSummary ?? '')
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter(
+      (s) =>
+        !isBoilerplateSentence(s) &&
+        !isNearDuplicateOfHeadline(s, params.title) &&
+        !isMetaFillerSentence(s)
+    );
+
+  const candidatePool = cleanExtracted.length > 0 ? cleanExtracted : rawRss;
+
+  const scored = candidatePool.map((sentence, idx) => {
+    let score = 0;
+    if (idx === 0) score += 18;
+    else if (idx === 1) score += 14;
+    else if (idx === 2) score += 10;
+    else if (idx === 3) score += 6;
+
+    const quantMatches = sentence.match(QUANT_DENSITY_REGEX)?.length ?? 0;
+    score += Math.min(18, quantMatches * 6);
+
+    let entityMatches = 0;
+    for (const ticker of relatedTickers) {
+      if (new RegExp(`\\b${ticker.replace('.', '\\.')}\\b`, 'i').test(sentence)) {
+        entityMatches += 1;
+      }
+    }
+    for (const rule of COMPANY_TO_TICKER_RULES) {
+      if (rule.pattern.test(sentence)) {
+        entityMatches += 1;
+        if (entityMatches >= 3) break;
+      }
+    }
+    score += Math.min(15, entityMatches * 5);
+
+    const actionMatches = sentence.match(ACTION_VERB_REGEX)?.length ?? 0;
+    score += Math.min(12, actionMatches * 4);
+
+    if (sentence.length >= 50 && sentence.length <= 220) {
+      score += 5;
+    }
+
+    return {
+      sentence: ensureTerminalPunctuation(sentence),
+      tokens: tokenizeCanonicalTitle(sentence),
+      idx,
+      score,
+    };
+  });
+
+  const ranked = [...scored].sort((a, b) => b.score - a.score || a.idx - b.idx);
+  const chosen: typeof scored = [];
+
+  for (const cand of ranked) {
+    if (chosen.length >= targetMax) {
+      break;
+    }
+    const isRedundant = chosen.some(
+      (prev) => computeTokenJaccard(cand.tokens, prev.tokens) > 0.6
+    );
+    if (!isRedundant) {
+      chosen.push(cand);
+    }
+  }
+
+  // Restore original article order for natural prose flow
+  chosen.sort((a, b) => a.idx - b.idx);
+  const sentences = chosen.map((c) => c.sentence);
+
+  // Append non-duplicate RSS facts if extracted text only yielded 1-2 sentences
+  if (sentences.length < targetMin && rawRss.length > 0 && cleanExtracted.length > 0) {
+    for (const rssSent of rawRss) {
+      if (sentences.length >= targetMin) break;
+      const rssTokens = tokenizeCanonicalTitle(rssSent);
+      const dup = sentences.some(
+        (existing) => computeTokenJaccard(rssTokens, tokenizeCanonicalTitle(existing)) > 0.55
+      );
+      if (!dup) {
+        sentences.push(ensureTerminalPunctuation(rssSent));
+      }
+    }
+  }
+
+  // Paywalled/sparse fallback digest from cluster angles & tickers (never echoing headline verbatim)
+  if (sentences.length < targetMin) {
+    const distinctAngles = (params.clusterSourceTitles ?? [])
+      .map((t) => t.trim())
+      .filter(
+        (t) =>
+          t.length > 15 &&
+          t !== params.title &&
+          !isNearDuplicateOfHeadline(t, params.title)
+      );
+
+    for (const angle of distinctAngles) {
+      if (sentences.length >= targetMin) break;
+      const angleSentence = ensureTerminalPunctuation(
+        `Related reporting also highlights ${angle.charAt(0).toLowerCase()}${angle.slice(1)}`
+      );
+      const dup = sentences.some(
+        (prev) =>
+          computeTokenJaccard(
+            tokenizeCanonicalTitle(angleSentence),
+            tokenizeCanonicalTitle(prev)
+          ) > 0.6
+      );
+      if (!dup) {
+        sentences.push(angleSentence);
+      }
+    }
+  }
+
+  if (sentences.length < targetMin) {
+    const tickersText =
+      relatedTickers.length > 0 ? formatProseList(relatedTickers.slice(0, 4)) : '';
+    const anchor = extractConcreteAnchorPhrase(
+      `${params.extractedText ?? ''} ${params.rssSummary ?? ''} ${params.title}`
+    );
+    if (tickersText && anchor) {
+      sentences.push(
+        `Key developments center on ${tickersText} with market focus on ${anchor}.`
+      );
+    } else if (tickersText) {
+      sentences.push(
+        `Market participants are assessing near-term fundamentals and positioning implications for ${tickersText}.`
+      );
+    } else if (anchor) {
+      sentences.push(
+        `Investors are weighing the ${anchor} catalyst against broader rate and sector positioning.`
+      );
+    }
+  }
+
+  if (sentences.length < targetMin) {
+    const catalyst = classifyNewsCatalyst(params.title, params.rssSummary ?? '');
+    const sectors = classifyNewsSectors(
+      params.title,
+      params.rssSummary ?? '',
+      relatedTickers,
+      catalyst
+    );
+    const sectorLabel = SECTOR_LABELS[sectors[0] ?? 'macro_policy'];
+    sentences.push(
+      `Only a limited preview was accessible from the source outlet; ${sectorLabel.toLowerCase()} positioning and peer read-through remain the primary focus.`
+    );
+  }
+
+  return sentences.slice(0, targetMax).join(' ');
+}
+
+export interface DeterministicMarketImpactParams {
+  title: string;
+  summary?: string;
+  extractedText?: string;
   catalyst: NewsCatalystType;
   sectors: readonly NewsSector[];
   relatedTickers: readonly TickerSymbol[];
-  sourceCount: number;
-  placementScope: NewsPlacementScope;
-}): string {
+  tone: NewsTone;
+  placementScope?: NewsPlacementScope;
+}
+
+/**
+ * Generates concrete, catalyst-grounded Market Impact transmission text without meta-filler.
+ */
+export function buildDeterministicMarketImpact(
+  params: DeterministicMarketImpactParams
+): string {
   const sectorLabel = SECTOR_LABELS[params.sectors[0] ?? 'macro_policy'];
-  const catalystLabel = CATALYST_LABELS[params.catalyst];
   const tickersText =
     params.relatedTickers.length > 0
-      ? params.relatedTickers.slice(0, 3).join(' & ')
+      ? params.relatedTickers.slice(0, 3).join(', ')
       : '';
-  const outletText =
-    params.sourceCount > 1
-      ? `corroborated across ${params.sourceCount} outlets`
-      : 'reported by a primary financial outlet';
+  const anchor = extractConcreteAnchorPhrase(
+    `${params.extractedText ?? ''} ${params.summary ?? ''} ${params.title}`
+  );
+  const anchorClause = anchor ? ` around ${anchor}` : '';
 
-  if (params.placementScope === 'both' && tickersText) {
-    return `Systemic ${sectorLabel} ${catalystLabel.toLowerCase()} catalyst involving ${tickersText}, ${outletText} with potential sector-wide read-through.`;
+  switch (params.catalyst) {
+    case 'central_bank':
+      return `Policy-rate expectations${anchorClause} drive 2Y/10Y Treasury yield repricing, USD direction, and valuation sensitivity across duration-heavy equities.`;
+    case 'macro_release':
+      return `Macro data${anchorClause} resets Fed easing odds, shifting Treasury yields, cyclical breadth, and index-level risk appetite.`;
+    case 'geopolitics':
+      return `Cross-border policy developments${anchorClause} alter tariff cost pass-through, global supply-chain margins, and commodity risk premia.`;
+    case 'earnings':
+    case 'guidance':
+      return tickersText
+        ? `Direct earnings revision and margin read-through${anchorClause} for ${tickersText} and ${sectorLabel} peers.`
+        : `Quarterly results and guidance${anchorClause} reset forward margin and valuation expectations across ${sectorLabel}.`;
+    case 'deal_ma':
+    case 'product_launch':
+      return tickersText
+        ? `Capex deployment and competitive positioning shift${anchorClause} for ${tickersText}, with supply-chain read-through across ${sectorLabel}.`
+        : `Strategic investment and capacity expansion${anchorClause} reshape competitive share across ${sectorLabel}.`;
+    case 'regulatory':
+      return tickersText
+        ? `Regulatory decision${anchorClause} alters revenue visibility and compliance risk premia for ${tickersText} and ${sectorLabel} peers.`
+        : `Regulatory policy shift${anchorClause} alters compliance costs and growth visibility across ${sectorLabel}.`;
+    case 'analyst_action':
+      return tickersText
+        ? `Consensus estimate and multiple sensitivity${anchorClause} for ${tickersText} within ${sectorLabel}.`
+        : `Street rating revisions influence near-term positioning across ${sectorLabel}.`;
+    case 'market_move':
+    case 'sector_trend':
+    default:
+      return tickersText
+        ? `${sectorLabel} positioning and peer valuation read-through${anchorClause} centered on ${tickersText}.`
+        : `Cross-asset positioning and sector rotation${anchorClause} across ${sectorLabel} benchmarks.`;
   }
-  if (tickersText) {
-    return `Company-specific ${catalystLabel.toLowerCase()} catalyst for ${tickersText} (${sectorLabel}), ${outletText}.`;
-  }
-  return `${sectorLabel} ${catalystLabel.toLowerCase()} development ${outletText}; watch cross-asset rates and equity sensitivity.`;
 }
 
 function buildDeterministicSignalTrace(params: {
+  isOfficialFeed: boolean;
   sourceCount: number;
   sourceTier: 1 | 2;
   catalyst: NewsCatalystType;
   relatedTickers: readonly TickerSymbol[];
   isNoise: boolean;
+  hasShock: boolean;
+  isRoutine: boolean;
 }): string {
   const parts: string[] = [];
   if (params.sourceCount >= 2) {
     parts.push(`${params.sourceCount}-source convergence`);
+  } else if (params.isOfficialFeed) {
+    parts.push('Official primary release');
   } else {
     parts.push(params.sourceTier === 1 ? 'Tier-1 outlet' : 'Tier-2 outlet');
   }
@@ -839,6 +1255,10 @@ function buildDeterministicSignalTrace(params: {
 
   if (params.isNoise) {
     parts.push('Noise suppressed');
+  } else if (params.hasShock) {
+    parts.push('High-magnitude shock');
+  } else if (params.isRoutine) {
+    parts.push('Routine update');
   }
 
   return parts.join(' · ');
@@ -862,6 +1282,9 @@ export function buildScoredNewsStories(
   for (const cluster of clusters) {
     const primary = cluster.primary;
     const isNoise = isNoiseHeadline(primary.title);
+    const isOfficialFeed = cluster.sources.some(
+      (s) => s.sourceId.toLowerCase() === 'fed_press'
+    );
     const bestTier: 1 | 2 = cluster.sources.some((s) => s.sourceTier === 1)
       ? 1
       : 2;
@@ -869,8 +1292,15 @@ export function buildScoredNewsStories(
     const summary =
       cluster.articles.find((a) => a.summary.trim().length > 0)?.summary ??
       primary.summary;
+    const hasShock = !isNoise && hasShockHeadlineSignal(primary.title, summary);
+    const isRoutine =
+      !isNoise &&
+      !hasShock &&
+      cluster.sources.length === 1 &&
+      ROUTINE_UPDATE_REGEX.test(`${primary.title} ${summary}`);
 
     const importanceScore = computeImportanceScore({
+      isOfficialFeed,
       sourceTier: bestTier,
       sourceCount: cluster.sources.length,
       catalyst: cluster.catalyst,
@@ -878,6 +1308,8 @@ export function buildScoredNewsStories(
       publishedAt,
       nowSec,
       isNoise,
+      hasShock,
+      isRoutine,
     });
 
     const impactTier = scoreToImpactTier(importanceScore);
@@ -890,20 +1322,25 @@ export function buildScoredNewsStories(
       importanceScore,
     });
 
-    const whyItMatters = buildDeterministicWhyItMatters({
+    const whyItMatters = buildDeterministicMarketImpact({
+      title: primary.title,
+      summary,
       catalyst: cluster.catalyst,
       sectors: cluster.sectors,
       relatedTickers: cluster.relatedTickers,
-      sourceCount: cluster.sources.length,
+      tone: cluster.tone,
       placementScope,
     });
 
     const signalTrace = buildDeterministicSignalTrace({
+      isOfficialFeed,
       sourceCount: cluster.sources.length,
       sourceTier: bestTier,
       catalyst: cluster.catalyst,
       relatedTickers: cluster.relatedTickers,
       isNoise,
+      hasShock,
+      isRoutine,
     });
 
     const parsed = NewsStorySchema.safeParse({
@@ -942,10 +1379,69 @@ export function buildScoredNewsStories(
   });
 }
 
+const TAB_LABELS: Record<NewsTabId, string> = {
+  headline: 'Headline',
+  macro_policy: 'Macro & Policy',
+  tech_ai: 'Tech & AI',
+  finance: 'Finance',
+  healthcare: 'Healthcare',
+  energy: 'Energy',
+  consumer_industrial: 'Consumer & Ind.',
+};
+
+const ALL_NEWS_SECTORS: readonly NewsSector[] = [
+  'macro_policy',
+  'tech_ai',
+  'finance',
+  'healthcare',
+  'energy',
+  'consumer_industrial',
+];
+
+function sortStoriesByRank(stories: readonly NewsStory[]): NewsStory[] {
+  return [...stories].sort((a, b) => {
+    if (b.importanceScore !== a.importanceScore) {
+      return b.importanceScore - a.importanceScore;
+    }
+    return b.publishedAt - a.publishedAt;
+  });
+}
+
+/**
+ * Selects market-eligible, actionable stories for a tab published within `lookbackSec`
+ * relative to `nowSec`, sorted by importanceScore desc then publishedAt desc.
+ */
+export function filterMarketStoriesForTabWithinLookback(
+  stories: readonly NewsStory[],
+  tab: NewsTabId,
+  nowSec: number,
+  lookbackSec: number = DEFAULT_BRIEF_LOOKBACK_SEC
+): NewsStory[] {
+  const cutoffSec = nowSec - lookbackSec;
+  const eligible = stories.filter(
+    (story) =>
+      story.placementScope !== 'stock_only' &&
+      isActionableImpactTier(story.impactTier) &&
+      story.publishedAt >= cutoffSec
+  );
+
+  if (tab === 'headline') {
+    return sortStoriesByRank(eligible);
+  }
+
+  return sortStoriesByRank(
+    eligible.filter((story) => story.sectors.includes(tab))
+  );
+}
+
+export function formatQuietCategorySummary(tabId: NewsTabId): string {
+  return `Quiet day in ${TAB_LABELS[tabId]} — no major catalysts in the last 24h.`;
+}
+
 function deriveOverallTone(
   stories: readonly NewsStory[]
-): MarketNewsBrief['overallTone'] {
-  const sample = stories.filter((s) => s.placementScope !== 'stock_only').slice(0, 8);
+): Exclude<NewsBriefTone, 'Quiet'> {
+  const sample = stories.slice(0, 10);
   let bullish = 0;
   let bearish = 0;
   let mixed = 0;
@@ -962,48 +1458,656 @@ function deriveOverallTone(
   return 'Cautious';
 }
 
+function formatProseList(items: readonly string[]): string {
+  if (items.length === 0) return '';
+  if (items.length === 1) return items[0] ?? '';
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+}
+
+const CATALYST_PROSE_LABELS: Record<NewsCatalystType, string> = {
+  central_bank: 'central bank',
+  macro_release: 'macro data',
+  geopolitics: 'geopolitical',
+  market_move: 'market-wide move',
+  earnings: 'earnings',
+  deal_ma: 'deal/M&A',
+  guidance: 'guidance',
+  regulatory: 'regulatory',
+  product_launch: 'product launch',
+  analyst_action: 'analyst call',
+  sector_trend: 'sector trend',
+};
+
+const SECTOR_TRANSMISSION_PHRASES: Record<NewsSector, string> = {
+  macro_policy: 'Treasury yields, USD positioning, and rate-cut expectations',
+  tech_ai: 'AI compute demand, hyperscaler capex, and semiconductor valuations',
+  finance: 'capital markets dealmaking, credit spreads, and net interest margins',
+  healthcare: 'GLP-1 capacity, FDA approval timelines, and biopharma multiples',
+  energy: 'data-center power demand, crude balances, and utility capex',
+  consumer_industrial: 'industrial backlogs, freight demand, and consumer margins',
+};
+
+function truncateCrisp(text: string, maxLen: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxLen) {
+    return trimmed;
+  }
+  return `${trimmed.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function buildStoryConcreteBullet(story: NewsStory): string {
+  const tickersText =
+    story.relatedTickers.length > 0
+      ? story.relatedTickers.slice(0, 3).join('/')
+      : '';
+
+  const candidateSentences = [
+    ...splitCleanSentences(story.articleSummary ?? ''),
+    ...splitCleanSentences(story.summary),
+  ];
+
+  for (const raw of candidateSentences) {
+    const cleaned = ensureTerminalPunctuation(raw.replace(/\s+/g, ' ').trim());
+    if (
+      cleaned.length >= 28 &&
+      !isBoilerplateSentence(cleaned) &&
+      !isNearDuplicateOfHeadline(cleaned, story.title) &&
+      !isMetaFillerSentence(cleaned) &&
+      !cleaned.includes(story.title)
+    ) {
+      const mentionsTicker =
+        !tickersText ||
+        story.relatedTickers.some((t) =>
+          new RegExp(`\\b${t.replace('.', '\\.')}\\b`, 'i').test(cleaned)
+        );
+      const withEntity = mentionsTicker ? cleaned : `${tickersText}: ${cleaned}`;
+      return truncateCrisp(withEntity, 220);
+    }
+  }
+
+  // Synthesize concrete factual bullet without copying "Title" or "Title (Source)"
+  const anchor = extractConcreteAnchorPhrase(`${story.summary} ${story.title}`);
+  const topicTokens = tokenizeCanonicalTitle(story.title)
+    .filter((tok) => !story.relatedTickers.some((t) => t.toLowerCase() === tok))
+    .slice(0, 4);
+  const topicClause =
+    topicTokens.length > 0 ? topicTokens.join(' ') : CATALYST_PROSE_LABELS[story.catalyst];
+  const catalystLabel = CATALYST_PROSE_LABELS[story.catalyst];
+  const anchorPart = anchor ? ` (${anchor})` : '';
+
+  let synthesized: string;
+  if (tickersText) {
+    synthesized = `${tickersText} ${catalystLabel} catalyst${anchorPart}: key drivers center on ${topicClause}.`;
+  } else {
+    const sectorLabel = SECTOR_LABELS[story.sectors[0] ?? 'macro_policy'];
+    synthesized = `${sectorLabel} ${catalystLabel} development${anchorPart}: focus on ${topicClause}.`;
+  }
+
+  if (synthesized.includes(story.title)) {
+    synthesized = tickersText
+      ? `${tickersText} ${catalystLabel} catalyst${anchorPart} drives ${SECTOR_LABELS[story.sectors[0] ?? 'macro_policy']} focus.`
+      : `${SECTOR_LABELS[story.sectors[0] ?? 'macro_policy']} ${catalystLabel} catalyst${anchorPart} shifts near-term positioning.`;
+  }
+
+  return truncateCrisp(synthesized, 220);
+}
+
+function selectDistinctBriefStories(
+  tabStories24h: readonly NewsStory[],
+  maxCount = 3
+): NewsStory[] {
+  const ordered = [...tabStories24h].sort((a, b) => {
+    const aHasSummary = a.articleSummary ? 1 : 0;
+    const bHasSummary = b.articleSummary ? 1 : 0;
+    if (bHasSummary !== aHasSummary) return bHasSummary - aHasSummary;
+    if (b.importanceScore !== a.importanceScore) {
+      return b.importanceScore - a.importanceScore;
+    }
+    return b.publishedAt - a.publishedAt;
+  });
+
+  const picked: NewsStory[] = [];
+  for (const candidate of ordered) {
+    if (picked.length >= maxCount) break;
+    const candTokens = tokenizeCanonicalTitle(candidate.title);
+    const tooSimilar = picked.some(
+      (prev) =>
+        computeTokenJaccard(candTokens, tokenizeCanonicalTitle(prev.title)) >= 0.55
+    );
+    if (!tooSimilar) {
+      picked.push(candidate);
+    }
+  }
+
+  // Top up if diversity filter left slots empty while stories exist
+  if (picked.length < Math.min(maxCount, tabStories24h.length)) {
+    for (const candidate of ordered) {
+      if (picked.length >= maxCount) break;
+      if (!picked.some((p) => p.id === candidate.id)) {
+        picked.push(candidate);
+      }
+    }
+  }
+
+  return picked;
+}
+
+function synthesizeHighSignalBriefContent(
+  tabId: NewsTabId,
+  tabStories24h: readonly NewsStory[],
+  overallTone: Exclude<NewsBriefTone, 'Quiet'>
+): { keyPoints: string[]; marketImpact: string; summary: string } {
+  const maxBullets = tabStories24h.length >= 3 ? 3 : tabStories24h.length;
+  const chosenStories = selectDistinctBriefStories(tabStories24h, maxBullets);
+  const keyPoints = chosenStories
+    .map((story) => buildStoryConcreteBullet(story))
+    .filter((pt) => pt.length > 0 && !isMetaFillerSentence(pt));
+
+  // If 1 story yielded a solid articleSummary with multiple factual sentences, add a 2nd distinct factual bullet
+  if (
+    tabStories24h.length === 1 &&
+    keyPoints.length === 1 &&
+    chosenStories[0]?.articleSummary
+  ) {
+    const extraSentences = splitCleanSentences(chosenStories[0].articleSummary)
+      .map((s) => ensureTerminalPunctuation(s))
+      .filter(
+        (s) =>
+          s.length >= 28 &&
+          !isNearDuplicateOfHeadline(s, chosenStories[0]!.title) &&
+          !isMetaFillerSentence(s) &&
+          !s.includes(chosenStories[0]!.title) &&
+          computeTokenJaccard(
+            tokenizeCanonicalTitle(s),
+            tokenizeCanonicalTitle(keyPoints[0]!)
+          ) < 0.55
+      );
+    if (extraSentences[0]) {
+      keyPoints.push(truncateCrisp(extraSentences[0], 220));
+    }
+  }
+
+  const tickerCounts = new Map<string, number>();
+  for (const story of tabStories24h.slice(0, 10)) {
+    for (const ticker of story.relatedTickers) {
+      tickerCounts.set(ticker, (tickerCounts.get(ticker) ?? 0) + 1);
+    }
+  }
+  const topTickers = Array.from(tickerCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([t]) => t);
+
+  const tonePhrase =
+    overallTone === 'Risk-On'
+      ? 'Constructive positioning'
+      : overallTone === 'Risk-Off'
+        ? 'Defensive repricing'
+        : overallTone === 'Mixed'
+          ? 'Two-way sector dispersion'
+          : 'Cautious near-term positioning';
+
+  let transmissionPhrase: string;
+  if (tabId === 'headline') {
+    const sectorCounts = new Map<NewsSector, number>();
+    for (const story of tabStories24h.slice(0, 10)) {
+      for (const sec of story.sectors) {
+        sectorCounts.set(sec, (sectorCounts.get(sec) ?? 0) + 1);
+      }
+    }
+    const topSectors = Array.from(sectorCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 2)
+      .map(([sec]) => SECTOR_TRANSMISSION_PHRASES[sec]);
+    transmissionPhrase =
+      topSectors.length > 0
+        ? topSectors.join(' alongside ')
+        : 'Treasury yields, sector leadership, and earnings multiples';
+  } else {
+    transmissionPhrase = SECTOR_TRANSMISSION_PHRASES[tabId];
+  }
+
+  const tickersClause =
+    topTickers.length > 0
+      ? ` with direct read-through for ${formatProseList(topTickers)}`
+      : '';
+  const marketImpact = truncateCrisp(
+    `${tonePhrase} centers on ${transmissionPhrase}${tickersClause}.`,
+    280
+  );
+
+  const summary = [...keyPoints, `Market Impact: ${marketImpact}`].join(' ');
+  return { keyPoints, marketImpact, summary };
+}
+
 /**
- * Synthesizes a deterministic MarketNewsBrief when Stage-2 LLM curation is off.
+ * Synthesizes a strict 24-hour deterministic CategoryNewsBrief for a single tab
+ * using concrete cross-story factual bullets + Market Impact (zero meta-filler).
  */
-export function buildMarketNewsBrief(
+export function buildCategoryNewsBrief(
   stories: readonly NewsStory[],
-  options: { nowSec?: number; isEstimated?: boolean } = {}
-): MarketNewsBrief {
+  tabId: NewsTabId,
+  options: {
+    nowSec?: number;
+    lookbackSec?: number;
+    isEstimated?: boolean;
+  } = {}
+): CategoryNewsBrief {
   const nowSec = options.nowSec ?? Math.floor(Date.now() / 1000);
-  const marketStories = stories.filter((s) => s.placementScope !== 'stock_only');
-  const top = (marketStories.length > 0 ? marketStories : stories).slice(0, 3);
+  const lookbackSec = options.lookbackSec ?? DEFAULT_BRIEF_LOOKBACK_SEC;
+  const curationMode = options.isEstimated ? 'demo' : 'deterministic';
 
-  const bullets =
-    top.length > 0
-      ? top.map((s) => `${s.title} (${s.primarySource})`)
-      : ['No major market catalysts detected in the current feed cycle.'];
+  const tabStories24h = filterMarketStoriesForTabWithinLookback(
+    stories,
+    tabId,
+    nowSec,
+    lookbackSec
+  );
 
-  return MarketNewsBriefSchema.parse({
-    overallTone: deriveOverallTone(stories),
-    bullets,
-    curationMode: options.isEstimated ? 'demo' : 'deterministic',
+  if (tabStories24h.length === 0) {
+    return CategoryNewsBriefSchema.parse({
+      tabId,
+      overallTone: 'Quiet',
+      keyPoints: [],
+      marketImpact: null,
+      summary: formatQuietCategorySummary(tabId),
+      storyCount24h: 0,
+      isQuiet: true,
+      curationMode,
+      modelLabel: null,
+      updatedAt: nowSec,
+    });
+  }
+
+  const overallTone = deriveOverallTone(tabStories24h);
+  const { keyPoints, marketImpact, summary } = synthesizeHighSignalBriefContent(
+    tabId,
+    tabStories24h,
+    overallTone
+  );
+
+  return CategoryNewsBriefSchema.parse({
+    tabId,
+    overallTone,
+    keyPoints,
+    marketImpact,
+    summary,
+    storyCount24h: tabStories24h.length,
+    isQuiet: false,
+    curationMode,
     modelLabel: null,
     updatedAt: nowSec,
   });
 }
 
+export interface PrefetchArticleClusterTarget {
+  clusterId: string;
+  title: string;
+  sources: Array<{
+    sourceName: string;
+    sourceId: string;
+    url: string;
+    title: string;
+  }>;
+}
+
 /**
- * Pure Stage-2 patch merger applying validated LLM curation metadata onto Stage-1 stories.
+ * Selects up to MAX_PREFETCH_ARTICLES (6) 24h market-eligible stories for full-article prefetch:
+ * 1. All 24h 'critical' stories ranked by importanceScore desc, publishedAt desc.
+ * 2. The #1 ranked 24h story of each populated sector tab not yet represented.
+ * 3. Remaining slots (if any) filled by top 24h 'high' stories globally.
+ */
+export function selectPrefetchArticleClusters(
+  stories: readonly NewsStory[],
+  nowSec: number,
+  options: { maxArticles?: number; lookbackSec?: number } = {}
+): PrefetchArticleClusterTarget[] {
+  const maxArticles = Math.max(
+    1,
+    options.maxArticles ?? MAX_PREFETCH_ARTICLES
+  );
+  const lookbackSec = options.lookbackSec ?? DEFAULT_BRIEF_LOOKBACK_SEC;
+  const eligible24h = filterMarketStoriesForTabWithinLookback(
+    stories,
+    'headline',
+    nowSec,
+    lookbackSec
+  );
+
+  const selected: NewsStory[] = [];
+  const selectedIds = new Set<string>();
+
+  const tryAdd = (story: NewsStory | undefined): void => {
+    if (!story || selected.length >= maxArticles || selectedIds.has(story.id)) {
+      return;
+    }
+    selected.push(story);
+    selectedIds.add(story.id);
+  };
+
+  // 1. All 24h 'critical' stories first
+  for (const story of eligible24h) {
+    if (story.impactTier === 'critical') {
+      tryAdd(story);
+    }
+  }
+
+  // 2. Top #1 24h story of each populated sector tab not yet covered
+  for (const sector of ALL_NEWS_SECTORS) {
+    if (selected.length >= maxArticles) break;
+    const topSectorStory = eligible24h.find((story) =>
+      story.sectors.includes(sector)
+    );
+    tryAdd(topSectorStory);
+  }
+
+  // 3. Remaining slots filled by top 24h 'high' stories globally
+  for (const story of eligible24h) {
+    if (selected.length >= maxArticles) break;
+    if (story.impactTier === 'high') {
+      tryAdd(story);
+    }
+  }
+
+  return selected.map((story) => ({
+    clusterId: story.id,
+    title: story.title,
+    sources: story.sources.map((src) => ({
+      sourceName: src.sourceName,
+      sourceId: src.sourceId,
+      url: src.url,
+      title: src.title,
+    })),
+  }));
+}
+
+/**
+ * Attaches prefetched article extracts onto scored NewsStory items, generating
+ * deterministic 3-5 sentence extractive summaries, concrete Market Impact text,
+ * and bounded excerpts for Stage-2 LLM curation.
+ */
+export function attachPrefetchedExtracts(
+  stories: readonly NewsStory[],
+  extracts: readonly BatchArticleExtractItem[],
+  options: { isEstimated?: boolean; maxExcerptChars?: number } = {}
+): {
+  stories: NewsStory[];
+  extractedExcerptById: Map<string, string>;
+} {
+  const maxExcerptChars =
+    options.maxExcerptChars ?? MAX_EXTRACTED_EXCERPT_CHARS;
+  const curationMode = options.isEstimated ? 'demo' : 'deterministic';
+  const extractById = new Map(extracts.map((item) => [item.clusterId, item]));
+  const extractedExcerptById = new Map<string, string>();
+
+  const updatedStories = stories.map((story) => {
+    const extract = extractById.get(story.id);
+    if (!extract) {
+      return story;
+    }
+
+    const articleSummary = buildExtractiveArticleSummary({
+      title: story.title,
+      extractedSentences: extract.extractedSentences,
+      extractedText: extract.extractedText,
+      rssSummary: story.summary,
+      clusterSourceTitles: story.sources.map((s) => s.title),
+      relatedTickers: story.relatedTickers,
+    });
+
+    const whyItMatters = buildDeterministicMarketImpact({
+      title: story.title,
+      summary: story.summary,
+      extractedText: extract.extractedText,
+      catalyst: story.catalyst,
+      sectors: story.sectors,
+      relatedTickers: story.relatedTickers,
+      tone: story.tone,
+      placementScope: story.placementScope,
+    });
+
+    const trimmedExcerpt = extract.extractedText.trim();
+    if (trimmedExcerpt.length > 0) {
+      extractedExcerptById.set(
+        story.id,
+        trimmedExcerpt.slice(0, maxExcerptChars)
+      );
+    }
+
+    const parsed = NewsStorySchema.safeParse({
+      ...story,
+      articleSummary,
+      whyItMatters,
+      summaryAccessStatus: extract.accessStatus,
+      summarySource: extract.sourceUsed ?? story.primarySource,
+      summaryCurationMode: curationMode,
+      summaryModelLabel: null,
+    });
+
+    return parsed.success ? parsed.data : story;
+  });
+
+  return {
+    stories: updatedStories,
+    extractedExcerptById,
+  };
+}
+
+/**
+ * Synthesizes per-category 24h daily briefs for all 7 Market News tabs.
+ */
+export function buildMarketNewsBriefsByTab(
+  stories: readonly NewsStory[],
+  options: {
+    nowSec?: number;
+    lookbackSec?: number;
+    isEstimated?: boolean;
+  } = {}
+): MarketNewsBriefsByTab {
+  const nowSec = options.nowSec ?? Math.floor(Date.now() / 1000);
+  const lookbackSec = options.lookbackSec ?? DEFAULT_BRIEF_LOOKBACK_SEC;
+  const briefs = {} as Record<NewsTabId, CategoryNewsBrief>;
+
+  for (const tab of NEWS_TAB_CATALOG) {
+    briefs[tab.id] = buildCategoryNewsBrief(stories, tab.id, {
+      nowSec,
+      lookbackSec,
+      isEstimated: options.isEstimated,
+    });
+  }
+
+  return MarketNewsBriefsByTabSchema.parse(briefs);
+}
+
+export interface LlmCurationCandidateSelection {
+  candidates: Array<{
+    clusterId: string;
+    title: string;
+    summary: string;
+    extractedExcerpt?: string;
+    primarySource: string;
+    sourceCount: number;
+    catalyst: NewsCatalystType;
+    sectors: NewsSector[];
+    relatedTickers: TickerSymbol[];
+    importanceScore: number;
+    publishedAt: number;
+    isWithin24h: boolean;
+  }>;
+  activeTabs24h: NewsTabId[];
+}
+
+/**
+ * Selects up to 36 sector-balanced candidates within the 48h feed horizon
+ * and computes which tabs have >=1 actionable market-eligible 24h story.
+ */
+export function selectLlmCurationCandidates(
+  stories: readonly NewsStory[],
+  nowSec: number,
+  options: {
+    maxCandidates?: number;
+    briefLookbackSec?: number;
+    feedMaxAgeSec?: number;
+    extractedExcerptById?: ReadonlyMap<string, string>;
+  } = {}
+): LlmCurationCandidateSelection {
+  const maxCandidates = Math.max(
+    1,
+    options.maxCandidates ?? MAX_LLM_CURATION_CANDIDATES
+  );
+  const briefLookbackSec = options.briefLookbackSec ?? DEFAULT_BRIEF_LOOKBACK_SEC;
+  const feedMaxAgeSec = options.feedMaxAgeSec ?? DEFAULT_FEED_MAX_AGE_SEC;
+  const briefCutoffSec = nowSec - briefLookbackSec;
+  const feedCutoffSec = nowSec - feedMaxAgeSec;
+
+  const pool = sortStoriesByRank(
+    stories.filter((story) => story.publishedAt >= feedCutoffSec)
+  );
+
+  const selectedById = new Map<string, NewsStory>();
+
+  // Pass 1: Guarantee up to top 3 stories per populated sector (preferring 24h stories first)
+  for (const sector of ALL_NEWS_SECTORS) {
+    const sectorStories = pool
+      .filter((story) => story.sectors.includes(sector))
+      .sort((a, b) => {
+        const a24 = a.publishedAt >= briefCutoffSec ? 1 : 0;
+        const b24 = b.publishedAt >= briefCutoffSec ? 1 : 0;
+        if (b24 !== a24) return b24 - a24;
+        if (b.importanceScore !== a.importanceScore) {
+          return b.importanceScore - a.importanceScore;
+        }
+        return b.publishedAt - a.publishedAt;
+      });
+
+    for (const story of sectorStories.slice(0, 3)) {
+      if (selectedById.size >= maxCandidates) {
+        break;
+      }
+      if (!selectedById.has(story.id)) {
+        selectedById.set(story.id, story);
+      }
+    }
+  }
+
+  // Pass 2: Fill remaining slots by global importanceScore desc, publishedAt desc
+  for (const story of pool) {
+    if (selectedById.size >= maxCandidates) {
+      break;
+    }
+    if (!selectedById.has(story.id)) {
+      selectedById.set(story.id, story);
+    }
+  }
+
+  const orderedSelected = sortStoriesByRank(Array.from(selectedById.values()));
+  const candidates = orderedSelected.map((s) => {
+    const excerpt = options.extractedExcerptById?.get(s.id)?.trim();
+    return {
+      clusterId: s.id,
+      title: s.title,
+      summary: s.summary.slice(0, 240),
+      ...(excerpt
+        ? { extractedExcerpt: excerpt.slice(0, MAX_EXTRACTED_EXCERPT_CHARS) }
+        : {}),
+      primarySource: s.primarySource,
+      sourceCount: s.sourceCount,
+      catalyst: s.catalyst,
+      sectors: s.sectors,
+      relatedTickers: s.relatedTickers,
+      importanceScore: s.importanceScore,
+      publishedAt: s.publishedAt,
+      isWithin24h: s.publishedAt >= briefCutoffSec,
+    };
+  });
+
+  const activeTabs24h: NewsTabId[] = [];
+  for (const tab of NEWS_TAB_CATALOG) {
+    if (
+      filterMarketStoriesForTabWithinLookback(
+        stories,
+        tab.id,
+        nowSec,
+        briefLookbackSec
+      ).length > 0
+    ) {
+      activeTabs24h.push(tab.id);
+    }
+  }
+
+  return { candidates, activeTabs24h };
+}
+
+/**
+ * Pure Stage-2 patch merger applying validated LLM curation metadata onto Stage-1 stories
+ * with anti-inflation quota caps, score-to-tier band synchronization, and per-category 24h briefs.
  */
 export function applyLlmCurationPatches(
   stories: readonly NewsStory[],
   curation: LlmMarketCurationResponse,
   updatedAtSec = Math.floor(Date.now() / 1000)
-): { stories: NewsStory[]; brief: MarketNewsBrief } {
+): { stories: NewsStory[]; briefsByTab: MarketNewsBriefsByTab } {
   const patchById = new Map(
     curation.stories.map((patch) => [patch.clusterId, patch])
   );
 
-  const mergedStories = stories.map((story) => {
+  const maxCritical = Math.max(2, Math.ceil(stories.length * 0.15));
+  const maxHigh = Math.max(4, Math.ceil(stories.length * 0.3));
+  let criticalUsed = 0;
+  let highUsed = 0;
+
+  // Order candidate stories by Stage-1 importanceScore descending before enforcing quota caps.
+  const orderedIndices = stories
+    .map((story, index) => ({ story, index }))
+    .sort((a, b) => {
+      if (b.story.importanceScore !== a.story.importanceScore) {
+        return b.story.importanceScore - a.story.importanceScore;
+      }
+      return b.story.publishedAt - a.story.publishedAt;
+    });
+
+  const llmCurationMode =
+    curation.provider === 'gemini' ? 'llm_gemini' : 'llm_openai_compatible';
+  const mergedStories: NewsStory[] = new Array(stories.length);
+
+  for (const { story, index } of orderedIndices) {
     const patch = patchById.get(story.id);
     if (!patch) {
-      return story;
+      mergedStories[index] = story;
+      continue;
     }
+
+    let effectiveTier: NewsImpactTier = patch.impactTier;
+    if (
+      isNoiseHeadline(story.title) &&
+      (effectiveTier === 'critical' ||
+        effectiveTier === 'high' ||
+        effectiveTier === 'notable')
+    ) {
+      effectiveTier = 'routine';
+    }
+
+    if (effectiveTier === 'critical') {
+      if (criticalUsed < maxCritical) {
+        criticalUsed += 1;
+      } else {
+        effectiveTier = 'high';
+      }
+    }
+
+    if (effectiveTier === 'high') {
+      if (highUsed < maxHigh) {
+        highUsed += 1;
+      } else {
+        effectiveTier = 'notable';
+      }
+    }
+
+    const syncedScore = syncScoreToImpactTier(
+      story.importanceScore,
+      effectiveTier
+    );
 
     const nextTickers = patch.relatedTickers
       ? Array.from(new Set([...story.relatedTickers, ...patch.relatedTickers]))
@@ -1019,39 +2123,245 @@ export function applyLlmCurationPatches(
     const nextSystemicPromotion = shouldPromote
       ? true
       : story.isSystemicPromotion;
+    const tierTag = `AI Rubric (${effectiveTier.toUpperCase()})`;
+    const nextSignalTrace = story.signalTrace.startsWith('AI Rubric (')
+      ? story.signalTrace
+      : `${tierTag} · ${story.signalTrace}`;
+
+    const cleanWhyItMatters =
+      patch.whyItMatters.trim() && !isMetaFillerSentence(patch.whyItMatters)
+        ? patch.whyItMatters.trim()
+        : story.whyItMatters;
+
+    const rawPatchSummary = patch.articleSummary?.trim() ?? '';
+    const acceptArticleSummary =
+      rawPatchSummary.length > 0 &&
+      !isNearDuplicateOfHeadline(rawPatchSummary, story.title) &&
+      !isMetaFillerSentence(rawPatchSummary);
 
     const candidate = NewsStorySchema.safeParse({
       ...story,
-      impactTier: patch.impactTier,
-      whyItMatters: patch.whyItMatters,
+      importanceScore: syncedScore,
+      impactTier: effectiveTier,
+      whyItMatters: cleanWhyItMatters,
       tone: patch.tone,
       sectors: nextSectors,
       relatedTickers: nextTickers,
       placementScope: nextPlacementScope,
       isSystemicPromotion: nextSystemicPromotion,
+      signalTrace: nextSignalTrace,
       isLlmEnriched: true,
+      ...(acceptArticleSummary
+        ? {
+            articleSummary: rawPatchSummary,
+            summaryCurationMode: llmCurationMode,
+            summaryModelLabel: curation.model,
+          }
+        : {}),
     });
 
-    return candidate.success ? candidate.data : story;
-  });
+    mergedStories[index] = candidate.success ? candidate.data : story;
+  }
 
-  const sortedStories = [...mergedStories].sort((a, b) => {
-    if (b.importanceScore !== a.importanceScore) {
-      return b.importanceScore - a.importanceScore;
+  const sortedStories = sortStoriesByRank(mergedStories);
+  const briefsRecord = {} as Record<NewsTabId, CategoryNewsBrief>;
+
+  for (const tab of NEWS_TAB_CATALOG) {
+    const tabStories24h = filterMarketStoriesForTabWithinLookback(
+      sortedStories,
+      tab.id,
+      updatedAtSec,
+      DEFAULT_BRIEF_LOOKBACK_SEC
+    );
+
+    if (tabStories24h.length === 0) {
+      briefsRecord[tab.id] = buildCategoryNewsBrief(sortedStories, tab.id, {
+        nowSec: updatedAtSec,
+        lookbackSec: DEFAULT_BRIEF_LOOKBACK_SEC,
+        isEstimated: false,
+      });
+      continue;
     }
-    return b.publishedAt - a.publishedAt;
-  });
 
-  const brief = MarketNewsBriefSchema.parse({
-    overallTone: curation.brief.overallTone,
-    bullets: curation.brief.bullets,
-    curationMode:
-      curation.provider === 'gemini'
-        ? 'llm_gemini'
-        : 'llm_openai_compatible',
-    modelLabel: curation.model,
-    updatedAt: updatedAtSec,
-  });
+    const llmPatch = curation.briefs[tab.id];
+    const validKeyPoints = llmPatch
+      ? llmPatch.keyPoints
+          .map((pt) => pt.trim())
+          .filter((pt) => pt.length > 0 && !isMetaFillerSentence(pt))
+          .slice(0, 4)
+      : [];
+    const validMarketImpact =
+      llmPatch &&
+      llmPatch.marketImpact.trim().length > 0 &&
+      !isMetaFillerSentence(llmPatch.marketImpact)
+        ? llmPatch.marketImpact.trim()
+        : '';
 
-  return { stories: sortedStories, brief };
+    if (llmPatch && validKeyPoints.length >= 1 && validMarketImpact.length > 0) {
+      briefsRecord[tab.id] = CategoryNewsBriefSchema.parse({
+        tabId: tab.id,
+        overallTone: llmPatch.overallTone,
+        keyPoints: validKeyPoints,
+        marketImpact: validMarketImpact,
+        summary: [...validKeyPoints, `Market Impact: ${validMarketImpact}`].join(
+          ' '
+        ),
+        storyCount24h: tabStories24h.length,
+        isQuiet: false,
+        curationMode: llmCurationMode,
+        modelLabel: curation.model,
+        updatedAt: updatedAtSec,
+      });
+    } else {
+      briefsRecord[tab.id] = buildCategoryNewsBrief(sortedStories, tab.id, {
+        nowSec: updatedAtSec,
+        lookbackSec: DEFAULT_BRIEF_LOOKBACK_SEC,
+        isEstimated: false,
+      });
+    }
+  }
+
+  return {
+    stories: sortedStories,
+    briefsByTab: MarketNewsBriefsByTabSchema.parse(briefsRecord),
+  };
+}
+
+const SHORT_MONTH_LABELS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+const YMD_DATE_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MS_PER_UTC_DAY = 86_400_000;
+
+function parseYmdUtcMs(ymd: string): number | null {
+  const match = YMD_DATE_REGEX.exec(ymd.trim());
+  if (!match) {
+    return null;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const utcMs = Date.UTC(year, month - 1, day);
+  const check = new Date(utcMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return utcMs;
+}
+
+function formatUtcMsToYmd(utcMs: number): string {
+  const date = new Date(utcMs);
+  const yyyy = date.getUTCFullYear();
+  const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(date.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function getTodayUtcMidnightMs(nowSec?: number): number {
+  const effectiveNowSec = nowSec ?? Math.floor(Date.now() / 1000);
+  const nowDate = new Date(effectiveNowSec * 1000);
+  return Date.UTC(
+    nowDate.getUTCFullYear(),
+    nowDate.getUTCMonth(),
+    nowDate.getUTCDate()
+  );
+}
+
+/**
+ * Formats 'YYYY-MM-DD' into 'Feb 24, 2027' deterministically in UTC across Node & Browser.
+ */
+export function formatEarningsDateLabel(ymd: string): string {
+  const utcMs = parseYmdUtcMs(ymd);
+  if (utcMs === null) {
+    return ymd;
+  }
+  const date = new Date(utcMs);
+  const monthLabel = SHORT_MONTH_LABELS[date.getUTCMonth()] ?? 'Jan';
+  return `${monthLabel} ${date.getUTCDate()}, ${date.getUTCFullYear()}`;
+}
+
+/**
+ * Returns integer UTC day delta from nowSec's UTC calendar date to targetYmd ('YYYY-MM-DD').
+ * E.g. 0 => today, 1 => tomorrow, 45 => in 45 days, < 0 => past.
+ */
+export function computeDaysUntilEarningsUtc(
+  targetYmd: string,
+  nowSec?: number
+): number | null {
+  const targetMs = parseYmdUtcMs(targetYmd);
+  if (targetMs === null) {
+    return null;
+  }
+  const todayMs = getTodayUtcMidnightMs(nowSec);
+  return Math.round((targetMs - todayMs) / MS_PER_UTC_DAY);
+}
+
+/**
+ * Formats countdown pill text: 'Today' | 'Tomorrow' | 'in Xd' (or null if delta < 0).
+ */
+export function formatEarningsCountdown(
+  targetYmd: string,
+  nowSec?: number
+): string | null {
+  const deltaDays = computeDaysUntilEarningsUtc(targetYmd, nowSec);
+  if (deltaDays === null || deltaDays < 0) {
+    return null;
+  }
+  if (deltaDays === 0) {
+    return 'Today';
+  }
+  if (deltaDays === 1) {
+    return 'Tomorrow';
+  }
+  return `in ${deltaDays}d`;
+}
+
+/**
+ * Projects the next quarterly earnings date from a prior filing/release YYYY-MM-DD
+ * by stepping forward in 91-day increments until >= todayUtc (up to 5 quarters),
+ * snapping Saturday -> Tuesday (+3d) and Sunday -> Tuesday (+2d).
+ */
+export function projectNextQuarterlyEarningsDate(
+  anchorYmd: string,
+  nowSec?: number
+): string | null {
+  const anchorMs = parseYmdUtcMs(anchorYmd);
+  if (anchorMs === null) {
+    return null;
+  }
+  const todayMs = getTodayUtcMidnightMs(nowSec);
+
+  for (let quarter = 1; quarter <= 5; quarter += 1) {
+    let candidateMs = anchorMs + quarter * 91 * MS_PER_UTC_DAY;
+    const utcDay = new Date(candidateMs).getUTCDay();
+    if (utcDay === 6) {
+      candidateMs += 3 * MS_PER_UTC_DAY;
+    } else if (utcDay === 0) {
+      candidateMs += 2 * MS_PER_UTC_DAY;
+    }
+    if (candidateMs >= todayMs) {
+      return formatUtcMsToYmd(candidateMs);
+    }
+  }
+
+  return null;
 }

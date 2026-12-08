@@ -1,12 +1,124 @@
 export const NEWS_FEED_TTL_MS = 600_000;
 export const NEWS_TICKER_TTL_MS = 600_000;
 export const NEWS_CURATE_TTL_MS = 900_000;
+export const NEWS_EARNINGS_TTL_MS = 3_600_000;
+export const SEC_COMPANY_TICKERS_TTL_MS = 86_400_000;
 export const FEED_FETCH_TIMEOUT_MS = 6_000;
 export const LLM_FETCH_TIMEOUT_MS = 12_000;
-export const CURATE_MAX_BODY_BYTES = 64 * 1024;
+export const CURATE_MAX_BODY_BYTES = 128 * 1024;
+export const ARTICLES_BATCH_MAX_BODY_BYTES = 64 * 1024;
+
+export const ARTICLE_FETCH_TIMEOUT_MS = 2_800;
+export const ARTICLE_MAX_HTML_BYTES = 262_144;
+export const ARTICLE_EXTRACT_TTL_MS = 1_800_000;
+export const STORY_SUMMARY_TTL_MS = 1_800_000;
+
+export const ALLOWED_ARTICLE_HOST_SUFFIXES = Object.freeze([
+  'federalreserve.gov',
+  'sec.gov',
+  'cnbc.com',
+  'yahoo.com',
+  'marketwatch.com',
+  'wsj.com',
+  'reuters.com',
+  'bloomberg.com',
+  'barrons.com',
+  'ft.com',
+  'apnews.com',
+  'investors.com',
+  'benzinga.com',
+  'seekingalpha.com',
+  'foxbusiness.com',
+  'investing.com',
+  'businesswire.com',
+  'prnewswire.com',
+  'globenewswire.com',
+  'morningstar.com',
+  'thestreet.com',
+  'zacks.com',
+  'tipranks.com',
+]);
 
 export const FEED_CACHE_CONTROL_HEADER =
   's-maxage=600, stale-while-revalidate=1800';
+export const EARNINGS_CACHE_CONTROL_HEADER =
+  's-maxage=3600, stale-while-revalidate=86400';
+
+export const SEC_EDGAR_USER_AGENT =
+  'MarketView/1.0 (https://marketview.local; opensource@marketview.local)';
+export const SEC_EDGAR_SEARCH_URL =
+  'https://www.sec.gov/edgar/searchedgar/companysearch';
+
+export const BELLWETHER_CIK_BY_TICKER = Object.freeze({
+  AAPL: '0000320193',
+  NVDA: '0001045810',
+  MSFT: '0000789019',
+  GOOG: '0001652044',
+  GOOGL: '0001652044',
+  AMZN: '0001018724',
+  META: '0001326801',
+  TSLA: '0001318605',
+  'BRK.B': '0001067983',
+  JPM: '0000019617',
+  GS: '0000886982',
+  MS: '0000895421',
+  BAC: '0000070858',
+  C: '0000831001',
+  WFC: '0000072971',
+  BLK: '0001364742',
+  V: '0001403161',
+  MA: '0001141391',
+  PYPL: '0001633917',
+  COIN: '0001679788',
+  LLY: '0000059478',
+  UNH: '0000731766',
+  PFE: '0000078003',
+  JNJ: '0000200406',
+  MRK: '0000310158',
+  ABBV: '0001551152',
+  AMGN: '0000318154',
+  MRNA: '0001682852',
+  XOM: '0000034088',
+  CVX: '0000093410',
+  COP: '0001163165',
+  SLB: '0000087347',
+  NEE: '0000753308',
+  WMT: '0000104169',
+  COST: '0000909832',
+  TGT: '0000027419',
+  HD: '0000354950',
+  SBUX: '0000829224',
+  MCD: '0000063908',
+  NKE: '0000320187',
+  DIS: '0001744489',
+  BA: '0000012927',
+  LMT: '0000936468',
+  CAT: '0000018230',
+  F: '0000037996',
+  GM: '0001467858',
+  FDX: '0001048911',
+  UPS: '0001090727',
+  AMD: '0000002488',
+  AVGO: '0001730168',
+  INTC: '0000050863',
+  QCOM: '0000804328',
+  MU: '0000723125',
+  ARM: '0001973239',
+  ORCL: '0001341439',
+  CRM: '0001108524',
+  ADBE: '0000796343',
+  NFLX: '0001065280',
+  PLTR: '0001321655',
+  SNOW: '0001640147',
+  CRWD: '0001535527',
+  NOW: '0001373715',
+  UBER: '0001543151',
+  ABNB: '0001559720',
+  TSM: '0001046179',
+  ASML: '0000937966',
+  NVO: '0000353278',
+  SPOT: '0001639920',
+});
 
 export const TICKER_SYMBOL_REGEX = /^[A-Z0-9.\-^]{1,12}$/;
 
@@ -111,6 +223,16 @@ export const ALLOWED_NEWS_FEEDS = Object.freeze([
 export const ALLOWED_NEWS_FEED_IDS = new Set(ALLOWED_NEWS_FEEDS.map((f) => f.id));
 export const ALLOWED_NEWS_FEED_URLS = new Set(ALLOWED_NEWS_FEEDS.map((f) => f.url));
 
+export const VALID_TAB_IDS = new Set([
+  'headline',
+  'macro_policy',
+  'tech_ai',
+  'finance',
+  'healthcare',
+  'energy',
+  'consumer_industrial',
+]);
+
 const VALID_SECTORS = new Set([
   'macro_policy',
   'tech_ai',
@@ -120,7 +242,13 @@ const VALID_SECTORS = new Set([
   'consumer_industrial',
 ]);
 
-const VALID_IMPACT_TIERS = new Set(['high', 'medium', 'low']);
+const VALID_IMPACT_TIERS = new Set([
+  'critical',
+  'high',
+  'notable',
+  'routine',
+  'noise',
+]);
 const VALID_TONES = new Set(['bullish', 'bearish', 'mixed', 'neutral']);
 const VALID_OVERALL_TONES = new Set(['Risk-On', 'Cautious', 'Risk-Off', 'Mixed']);
 
@@ -168,12 +296,495 @@ export function resolveNewsRoute(req) {
     normalizedRoute !== 'feed' &&
     normalizedRoute !== 'ticker' &&
     normalizedRoute !== 'status' &&
-    normalizedRoute !== 'curate'
+    normalizedRoute !== 'curate' &&
+    normalizedRoute !== 'earnings' &&
+    normalizedRoute !== 'articles' &&
+    normalizedRoute !== 'story-summary'
   ) {
     return { route: null, searchParams: parsed.searchParams };
   }
 
   return { route: normalizedRoute, searchParams: parsed.searchParams };
+}
+
+const IPV4_LITERAL_REGEX = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const NUMERIC_HOST_REGEX = /^(?:\d+|0x[0-9a-f]+)$/i;
+
+function hostnameMatchesSuffix(hostname, suffix) {
+  return hostname === suffix || hostname.endsWith(`.${suffix}`);
+}
+
+/**
+ * SSRF-safe URL validator for publisher article fetching.
+ * Requires HTTPS, no embedded credentials, no IP literals or localhost/private domains,
+ * and an exact/subdomain match against ALLOWED_ARTICLE_HOST_SUFFIXES.
+ */
+export function validateArticleFetchUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') {
+    return null;
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+    if (!hostname) {
+      return null;
+    }
+    if (
+      hostname === 'localhost' ||
+      hostname.endsWith('.local') ||
+      hostname.endsWith('.internal') ||
+      hostname.endsWith('.localhost') ||
+      IPV4_LITERAL_REGEX.test(hostname) ||
+      NUMERIC_HOST_REGEX.test(hostname) ||
+      hostname.startsWith('[') ||
+      hostname.includes(':')
+    ) {
+      return null;
+    }
+    const isAllowed = ALLOWED_ARTICLE_HOST_SUFFIXES.some((suffix) =>
+      hostnameMatchesSuffix(hostname, suffix)
+    );
+    if (!isAllowed) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+const PRIORITY_1_SUFFIXES = ['federalreserve.gov', 'sec.gov', 'businesswire.com', 'prnewswire.com', 'globenewswire.com'];
+const PRIORITY_2_SUFFIXES = ['cnbc.com', 'apnews.com', 'foxbusiness.com'];
+const PRIORITY_3_SUFFIXES = ['yahoo.com', 'benzinga.com', 'morningstar.com', 'zacks.com', 'tipranks.com', 'thestreet.com'];
+const PRIORITY_5_SUFFIXES = ['marketwatch.com', 'wsj.com', 'barrons.com', 'ft.com', 'bloomberg.com', 'seekingalpha.com'];
+
+/**
+ * Ranks publisher hosts so official/non-paywall outlets are fetched before paywalled outlets.
+ * Lower number = tried first.
+ */
+export function getArticleSourcePriority(rawUrl) {
+  try {
+    const hostname = new URL(String(rawUrl || '')).hostname
+      .replace(/\.$/, '')
+      .toLowerCase();
+    if (PRIORITY_1_SUFFIXES.some((s) => hostnameMatchesSuffix(hostname, s))) return 1;
+    if (PRIORITY_2_SUFFIXES.some((s) => hostnameMatchesSuffix(hostname, s))) return 2;
+    if (PRIORITY_3_SUFFIXES.some((s) => hostnameMatchesSuffix(hostname, s))) return 3;
+    if (PRIORITY_5_SUFFIXES.some((s) => hostnameMatchesSuffix(hostname, s))) return 5;
+    return 4;
+  } catch {
+    return 4;
+  }
+}
+
+const BOT_OR_CHALLENGE_REGEX =
+  /\b(?:datadome|cf-challenge|perimeterx|px-captcha|g-recaptcha|hcaptcha|enable javascript and cookies to continue|verify you are human|access to this page has been denied)\b/i;
+
+const PAYWALL_PHRASE_REGEX =
+  /\b(?:subscribe to read|already a subscriber|sign in to read the full article|create a free account to continue|continue reading your article with a|for full access, subscribe)\b/i;
+
+const ARTICLE_BOILERPLATE_REGEX =
+  /^(?:sign up|subscribe|read more|watch now|watch live|click here|follow us|get the latest|download the|more from|related:|advertisement|sponsored|cookie|privacy policy|terms of use|all rights reserved|copyright|photo:|image:|courtesy|correction:|editor'?s note)/i;
+
+const ARTICLE_BOILERPLATE_INNER_REGEX =
+  /\b(?:newsletter|sign up for|subscribe to|already a subscriber|unlock this article|terms and conditions|privacy notice|cookie preferences|watch the full|stream now)\b/i;
+
+function splitArticleSentencesServer(rawText) {
+  const collapsed = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!collapsed) return [];
+  const protectedText = collapsed
+    .replace(/\b(U\.S\.|U\.K\.|E\.U\.|Inc\.|Corp\.|Co\.|Ltd\.|Mr\.|Mrs\.|Ms\.|Dr\.|vs\.|No\.|Jan\.|Feb\.|Aug\.|Sept\.|Oct\.|Nov\.|Dec\.)/g, (m) =>
+      m.replace(/\./g, '__DOT__')
+    )
+    .replace(/(\d)\.(\d)/g, '$1__DOT__$2');
+
+  return protectedText
+    .split(/(?<=[.!?])\s+(?=[A-Z0-9$"'(])/)
+    .map((part) => part.replace(/__DOT__/g, '.').trim())
+    .filter(
+      (s) =>
+        s.length >= 28 &&
+        s.length <= 380 &&
+        !ARTICLE_BOILERPLATE_REGEX.test(s) &&
+        !ARTICLE_BOILERPLATE_INNER_REGEX.test(s)
+    );
+}
+
+function findArticleBodyInJsonLd(node) {
+  if (!node || typeof node !== 'object') return '';
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findArticleBodyInJsonLd(item);
+      if (found.length >= 250) return found;
+    }
+    return '';
+  }
+  if (typeof node.articleBody === 'string') {
+    const cleaned = cleanXmlText(node.articleBody);
+    if (cleaned.length >= 250) {
+      return cleaned;
+    }
+  }
+  if (Array.isArray(node['@graph'])) {
+    const found = findArticleBodyInJsonLd(node['@graph']);
+    if (found.length >= 250) return found;
+  }
+  return '';
+}
+
+function extractMetaDescription(html) {
+  const metaTags = html.match(/<meta\b[^>]*>/gi) || [];
+  for (const tag of metaTags) {
+    const isDesc =
+      /\bname\s*=\s*(?:"description"|'description')/i.test(tag) ||
+      /\bproperty\s*=\s*(?:"og:description"|'og:description')/i.test(tag);
+    if (!isDesc) continue;
+    const contentMatch = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    const rawContent = contentMatch?.[1] ?? contentMatch?.[2] ?? '';
+    const cleaned = cleanXmlText(rawContent);
+    if (cleaned.length >= 40) {
+      return cleaned;
+    }
+  }
+  return '';
+}
+
+/**
+ * Pure zero-DOM HTML article body extractor with JSON-LD, semantic <article>/<main> <p>,
+ * meta description fallback, and paywall/bot-block detection.
+ */
+export function extractArticleContentFromHtml(html, options = {}) {
+  const status = Number(options.status ?? 200);
+  if (status === 401 || status === 403 || status === 429) {
+    return {
+      extractedText: '',
+      extractedSentences: [],
+      accessStatus: 'paywalled_fallback',
+    };
+  }
+
+  const rawHtml = typeof html === 'string' ? html.slice(0, ARTICLE_MAX_HTML_BYTES) : '';
+  if (!rawHtml.trim()) {
+    return {
+      extractedText: '',
+      extractedSentences: [],
+      accessStatus: 'paywalled_fallback',
+    };
+  }
+
+  const hasBotBlock = BOT_OR_CHALLENGE_REGEX.test(rawHtml);
+  const hasPaywallPhrase = PAYWALL_PHRASE_REGEX.test(rawHtml);
+
+  // Layer 1: JSON-LD articleBody
+  let bodyText = '';
+  const ldMatches = rawHtml.matchAll(
+    /<script\b[^>]*type\s*=\s*(?:"application\/ld\+json"|'application\/ld\+json')[^>]*>([\s\S]*?)<\/script>/gi
+  );
+  for (const match of ldMatches) {
+    const rawJson = (match[1] || '').trim();
+    if (!rawJson) continue;
+    try {
+      const parsed = JSON.parse(rawJson);
+      const found = findArticleBodyInJsonLd(parsed);
+      if (found.length >= 250) {
+        bodyText = found;
+        break;
+      }
+    } catch {
+      // Ignore malformed JSON-LD block
+    }
+  }
+
+  // Layer 2: Semantic <article> / <main> <p> extraction
+  if (bodyText.length < 250) {
+    const stripped = rawHtml
+      .replace(/<(script|style|nav|header|footer|aside|form|figure|figcaption|noscript|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+    const articleMatch = /<article\b[^>]*>([\s\S]*?)<\/article>/i.exec(stripped);
+    const mainMatch = /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(stripped);
+    const scopeHtml = articleMatch?.[1] ?? mainMatch?.[1] ?? stripped;
+
+    const paragraphs = [];
+    const pMatches = scopeHtml.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi);
+    for (const pMatch of pMatches) {
+      const cleaned = cleanXmlText(pMatch[1] || '');
+      if (
+        cleaned.length > 40 &&
+        !ARTICLE_BOILERPLATE_REGEX.test(cleaned) &&
+        !ARTICLE_BOILERPLATE_INNER_REGEX.test(cleaned)
+      ) {
+        paragraphs.push(cleaned);
+      }
+    }
+    const joined = paragraphs.join(' ').trim();
+    if (joined.length > bodyText.length) {
+      bodyText = joined;
+    }
+  }
+
+  // Layer 3: meta description / og:description fallback
+  if (bodyText.length < 200) {
+    const metaDesc = extractMetaDescription(rawHtml);
+    if (metaDesc.length > bodyText.length) {
+      bodyText = metaDesc;
+    }
+  }
+
+  const allSentences = splitArticleSentencesServer(bodyText);
+  const extractedSentences = allSentences.slice(0, 14);
+  const cappedText = (
+    extractedSentences.length > 0 ? extractedSentences.join(' ') : bodyText
+  ).slice(0, 2_400);
+
+  if (
+    hasBotBlock ||
+    (hasPaywallPhrase && cappedText.length < 350) ||
+    cappedText.length < 180
+  ) {
+    return {
+      extractedText: cappedText,
+      extractedSentences,
+      accessStatus: 'paywalled_fallback',
+    };
+  }
+
+  const accessStatus =
+    cappedText.length >= 450 && extractedSentences.length >= 3
+      ? 'full'
+      : 'partial';
+
+  return {
+    extractedText: cappedText,
+    extractedSentences,
+    accessStatus,
+  };
+}
+
+async function readBoundedResponseText(response, maxBytes = ARTICLE_MAX_HTML_BYTES) {
+  if (response?.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let total = 0;
+    let output = '';
+    try {
+      while (total < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          const remaining = maxBytes - total;
+          const slice =
+            value.byteLength > remaining ? value.subarray(0, remaining) : value;
+          total += slice.byteLength;
+          output += decoder.decode(slice, { stream: total < maxBytes });
+        }
+      }
+      output += decoder.decode();
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+    }
+    return output;
+  }
+
+  const fullText = await response.text();
+  return fullText.slice(0, maxBytes);
+}
+
+async function fetchSingleArticleUrlWithRedirects(
+  initialUrl,
+  fetchImpl,
+  timeoutMs = ARTICLE_FETCH_TIMEOUT_MS
+) {
+  let currentUrl = validateArticleFetchUrl(initialUrl);
+  if (!currentUrl) {
+    return {
+      extractedText: '',
+      extractedSentences: [],
+      accessStatus: 'paywalled_fallback',
+    };
+  }
+
+  for (let hop = 0; hop <= 3; hop += 1) {
+    const response = await fetchWithTimeout(
+      fetchImpl,
+      currentUrl,
+      {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'User-Agent': NEWS_BROWSER_USER_AGENT,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      },
+      timeoutMs
+    );
+
+    if (
+      response.status === 301 ||
+      response.status === 302 ||
+      response.status === 303 ||
+      response.status === 307 ||
+      response.status === 308
+    ) {
+      const location = response.headers?.get?.('location');
+      if (!location || hop === 3) {
+        return {
+          extractedText: '',
+          extractedSentences: [],
+          accessStatus: 'paywalled_fallback',
+        };
+      }
+      let resolvedNext = '';
+      try {
+        resolvedNext = new URL(location, currentUrl).toString();
+      } catch {
+        return {
+          extractedText: '',
+          extractedSentences: [],
+          accessStatus: 'paywalled_fallback',
+        };
+      }
+      const validatedNext = validateArticleFetchUrl(resolvedNext);
+      if (!validatedNext) {
+        return {
+          extractedText: '',
+          extractedSentences: [],
+          accessStatus: 'paywalled_fallback',
+        };
+      }
+      currentUrl = validatedNext;
+      continue;
+    }
+
+    if (
+      response.status === 401 ||
+      response.status === 403 ||
+      response.status === 429 ||
+      !response.ok
+    ) {
+      return {
+        extractedText: '',
+        extractedSentences: [],
+        accessStatus: 'paywalled_fallback',
+      };
+    }
+
+    const html = await readBoundedResponseText(response, ARTICLE_MAX_HTML_BYTES);
+    return extractArticleContentFromHtml(html, { status: response.status });
+  }
+
+  return {
+    extractedText: '',
+    extractedSentences: [],
+    accessStatus: 'paywalled_fallback',
+  };
+}
+
+/**
+ * Fetches and extracts clean main-body article text for a story cluster using
+ * non-paywall source priority, SSRF allowlist validation, and 30-min caching.
+ */
+export async function fetchAndExtractClusterArticle(
+  cluster,
+  fetchImpl,
+  articleExtractCache,
+  articleExtractInFlight,
+  options = {}
+) {
+  const ttlMs = Number(options.ttlMs ?? ARTICLE_EXTRACT_TTL_MS);
+  const timeoutMs = Number(options.timeoutMs ?? ARTICLE_FETCH_TIMEOUT_MS);
+  const clusterId = String(cluster?.clusterId || cluster?.id || cluster?.storyId || '').trim();
+  const sources = Array.isArray(cluster?.sources) ? cluster.sources : [];
+
+  const validSources = sources
+    .map((src) => {
+      const validatedUrl = validateArticleFetchUrl(src?.url);
+      if (!validatedUrl) return null;
+      return {
+        sourceName: String(src?.sourceName || 'Source'),
+        url: validatedUrl,
+        priority: getArticleSourcePriority(validatedUrl),
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.priority - b.priority);
+
+  let bestPartial = null;
+
+  for (const src of validSources.slice(0, 2)) {
+    const now = Date.now();
+    const cached = articleExtractCache?.get(src.url);
+    let outcome;
+
+    if (cached && now - cached.timestamp < ttlMs) {
+      outcome = cached.result;
+    } else {
+      let pending = articleExtractInFlight?.get(src.url);
+      if (!pending) {
+        pending = fetchSingleArticleUrlWithRedirects(src.url, fetchImpl, timeoutMs)
+          .catch(() => ({
+            extractedText: '',
+            extractedSentences: [],
+            accessStatus: 'paywalled_fallback',
+          }))
+          .finally(() => {
+            articleExtractInFlight?.delete(src.url);
+          });
+        articleExtractInFlight?.set(src.url, pending);
+      }
+      outcome = await pending;
+      articleExtractCache?.set(src.url, { result: outcome, timestamp: Date.now() });
+    }
+
+    if (outcome.accessStatus === 'full') {
+      return {
+        clusterId,
+        extractedText: outcome.extractedText,
+        extractedSentences: outcome.extractedSentences,
+        sourceUsed: src.sourceName,
+        accessStatus: 'full',
+      };
+    }
+
+    if (
+      outcome.accessStatus === 'partial' &&
+      (!bestPartial ||
+        outcome.extractedText.length > bestPartial.extractedText.length)
+    ) {
+      bestPartial = {
+        clusterId,
+        extractedText: outcome.extractedText,
+        extractedSentences: outcome.extractedSentences,
+        sourceUsed: src.sourceName,
+        accessStatus: 'partial',
+      };
+    }
+  }
+
+  if (bestPartial) {
+    return bestPartial;
+  }
+
+  return {
+    clusterId,
+    extractedText: '',
+    extractedSentences: [],
+    sourceUsed: null,
+    accessStatus: 'paywalled_fallback',
+  };
 }
 
 /**
@@ -509,17 +1120,330 @@ function stripMarkdownCodeFences(rawText) {
   return fenceMatch && fenceMatch[1] ? fenceMatch[1].trim() : trimmed;
 }
 
+const SERVER_META_FILLER_REGEX =
+  /(?:coverage over the (?:last|past) 24 hours|^(?:broad market|macro\s*&\s*policy|tech\s*&\s*ai|finance|healthcare|energy|consumer\s*&\s*ind\.?)\s+coverage\b|^over the (?:last|past) 24 hours,?\s*(?:coverage|market coverage|news)\b|^today'?s\s+(?:news|coverage|market coverage)\s+(?:leans|skews|reflects|centers)\b)/i;
+
+const SERVER_STOPWORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'has', 'have',
+  'in', 'into', 'is', 'it', 'its', 'of', 'on', 'or', 'over', 'says', 'say',
+  'that', 'the', 'their', 'this', 'to', 'up', 'vs', 'with', 'after', 'amid',
+  'new', 'more', 'via', 'report', 'reports', 'stock', 'stocks', 'shares',
+]);
+
+function tokenizeCanonicalServer(text) {
+  const words = String(text || '').split(/[\s\-—–/:,;()'"[\]]+/);
+  const tokens = [];
+  const seen = new Set();
+  for (const w of words) {
+    let clean = w.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (clean.length > 4 && clean.endsWith('ies')) clean = `${clean.slice(0, -3)}y`;
+    else if (clean.length > 4 && clean.endsWith('ing')) clean = clean.slice(0, -3);
+    else if (clean.length > 3 && clean.endsWith('s') && !clean.endsWith('ss')) clean = clean.slice(0, -1);
+    if (clean.length < 2 || SERVER_STOPWORDS.has(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    tokens.push(clean);
+  }
+  return tokens;
+}
+
+function jaccardServer(a, b) {
+  if (a.length === 0 || b.length === 0) return 0;
+  const setA = new Set(a);
+  const setB = new Set(b);
+  let inter = 0;
+  for (const x of setA) {
+    if (setB.has(x)) inter += 1;
+  }
+  const union = setA.size + setB.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function isNearDuplicateHeadlineServer(sentence, title) {
+  const normS = String(sentence || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const normT = String(title || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!normS || !normT) return false;
+  if (normS === normT) return true;
+  if (normS.length >= 12 && normT.includes(normS)) return true;
+  if (normT.length >= 12 && normS.includes(normT) && normS.length <= normT.length + 24) return true;
+
+  const sToks = tokenizeCanonicalServer(sentence);
+  const tToks = tokenizeCanonicalServer(title);
+  if (sToks.length === 0 || tToks.length === 0) return false;
+  if (jaccardServer(sToks, tToks) >= 0.72) return true;
+  const tSet = new Set(tToks);
+  let inside = 0;
+  for (const t of sToks) {
+    if (tSet.has(t)) inside += 1;
+  }
+  return inside / sToks.length >= 0.85;
+}
+
+function ensureSentencePeriodServer(sentence) {
+  const t = String(sentence || '').trim();
+  if (!t) return '';
+  return /[.!?]$/.test(t) ? t : `${t}.`;
+}
+
+const SERVER_SECTOR_LABELS = {
+  macro_policy: 'Macro & Policy',
+  tech_ai: 'Tech & AI',
+  finance: 'Finance',
+  healthcare: 'Healthcare',
+  energy: 'Energy',
+  consumer_industrial: 'Consumer & Ind.',
+};
+
+const SERVER_ANCHOR_PATTERNS = [
+  /\$\d+(?:\.\d+)?(?:\s*(?:billion|million|trillion|bn|mn))?/i,
+  /\b\d+(?:\.\d+)?\s*(?:bps|basis points?)\b/i,
+  /\b\d+(?:\.\d+)?%/,
+  /\bQ[1-4]\s+(?:revenue|eps|earnings|profit|guidance|outlook)\b/i,
+  /\b(?:rate cuts?|rate hikes?|tariffs?|fda approval|buyback|acquisition|merger|guidance)\b/i,
+];
+
+function extractAnchorPhraseServer(text) {
+  for (const pat of SERVER_ANCHOR_PATTERNS) {
+    const m = pat.exec(String(text || ''));
+    if (m?.[0]) return m[0].trim();
+  }
+  return null;
+}
+
+function buildDeterministicMarketImpactServer({
+  title,
+  rssSummary,
+  extractedText,
+  catalyst,
+  sectors,
+  relatedTickers,
+}) {
+  const sectorLabel = SERVER_SECTOR_LABELS[sectors?.[0]] || 'Macro & Policy';
+  const tickersText =
+    Array.isArray(relatedTickers) && relatedTickers.length > 0
+      ? relatedTickers.slice(0, 3).join(', ')
+      : '';
+  const anchor = extractAnchorPhraseServer(
+    `${extractedText || ''} ${rssSummary || ''} ${title || ''}`
+  );
+  const anchorClause = anchor ? ` around ${anchor}` : '';
+
+  switch (catalyst) {
+    case 'central_bank':
+      return `Policy-rate expectations${anchorClause} drive 2Y/10Y Treasury yield repricing, USD direction, and valuation sensitivity across duration-heavy equities.`;
+    case 'macro_release':
+      return `Macro data${anchorClause} resets Fed easing odds, shifting Treasury yields, cyclical breadth, and index-level risk appetite.`;
+    case 'geopolitics':
+      return `Cross-border policy developments${anchorClause} alter tariff cost pass-through, global supply-chain margins, and commodity risk premia.`;
+    case 'earnings':
+    case 'guidance':
+      return tickersText
+        ? `Direct earnings revision and margin read-through${anchorClause} for ${tickersText} and ${sectorLabel} peers.`
+        : `Quarterly results and guidance${anchorClause} reset forward margin and valuation expectations across ${sectorLabel}.`;
+    case 'deal_ma':
+    case 'product_launch':
+      return tickersText
+        ? `Capex deployment and competitive positioning shift${anchorClause} for ${tickersText}, with supply-chain read-through across ${sectorLabel}.`
+        : `Strategic investment and capacity expansion${anchorClause} reshape competitive share across ${sectorLabel}.`;
+    case 'regulatory':
+      return tickersText
+        ? `Regulatory decision${anchorClause} alters revenue visibility and compliance risk premia for ${tickersText} and ${sectorLabel} peers.`
+        : `Regulatory policy shift${anchorClause} alters compliance costs and growth visibility across ${sectorLabel}.`;
+    case 'analyst_action':
+      return tickersText
+        ? `Consensus estimate and multiple sensitivity${anchorClause} for ${tickersText} within ${sectorLabel}.`
+        : `Street rating revisions influence near-term positioning across ${sectorLabel}.`;
+    default:
+      return tickersText
+        ? `${sectorLabel} positioning and peer valuation read-through${anchorClause} centered on ${tickersText}.`
+        : `Cross-asset positioning and sector rotation${anchorClause} across ${sectorLabel} benchmarks.`;
+  }
+}
+
+/**
+ * Deterministic server-side 3-5 sentence extractive story summary + concrete Market Impact
+ * used when no LLM is configured or when LLM falls back.
+ */
+export function buildDeterministicStorySummaryServer({
+  title,
+  catalyst = 'sector_trend',
+  sectors = ['macro_policy'],
+  relatedTickers = [],
+  extractedText = '',
+  extractedSentences = [],
+  rssSummary = '',
+  clusterTitles = [],
+}) {
+  const pool =
+    Array.isArray(extractedSentences) && extractedSentences.length > 0
+      ? extractedSentences
+      : splitArticleSentencesServer(extractedText);
+
+  const cleanPool = pool
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter(
+      (s) =>
+        s.length >= 28 &&
+        !isNearDuplicateHeadlineServer(s, title) &&
+        !SERVER_META_FILLER_REGEX.test(s)
+    );
+
+  const cleanRss = splitArticleSentencesServer(rssSummary)
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter(
+      (s) =>
+        s.length >= 28 &&
+        !isNearDuplicateHeadlineServer(s, title) &&
+        !SERVER_META_FILLER_REGEX.test(s)
+    );
+
+  const candidates = cleanPool.length > 0 ? cleanPool : cleanRss;
+
+  const scored = candidates.map((sentence, idx) => {
+    let score = idx === 0 ? 18 : idx === 1 ? 14 : idx === 2 ? 10 : idx === 3 ? 6 : 0;
+    const quants =
+      sentence.match(/\b\d+(?:\.\d+)?%|\$\d+(?:\.\d+)?(?:\s*(?:billion|million|trillion|bn|mn))?|\b\d+(?:\.\d+)?\s*(?:bps|basis points?)\b/gi)
+        ?.length ?? 0;
+    score += Math.min(18, quants * 6);
+    const verbs =
+      sentence.match(/\b(?:announced|reported|cut|raised|approved|forecast|fell|surged|warned|beat|missed|agreed|acquired|launched|expanded|maintained|held|expects|guidance|revenue|profit|margin|yields?)\b/gi)
+        ?.length ?? 0;
+    score += Math.min(12, verbs * 4);
+    for (const t of relatedTickers) {
+      if (new RegExp(`\\b${String(t).replace('.', '\\.')}\\b`, 'i').test(sentence)) {
+        score += 5;
+      }
+    }
+    return { sentence: ensureSentencePeriodServer(sentence), tokens: tokenizeCanonicalServer(sentence), idx, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  const chosen = [];
+  for (const c of scored) {
+    if (chosen.length >= 5) break;
+    if (!chosen.some((prev) => jaccardServer(c.tokens, prev.tokens) > 0.6)) {
+      chosen.push(c);
+    }
+  }
+  chosen.sort((a, b) => a.idx - b.idx);
+  const sentences = chosen.map((c) => c.sentence);
+
+  if (sentences.length < 3 && cleanRss.length > 0 && cleanPool.length > 0) {
+    for (const s of cleanRss) {
+      if (sentences.length >= 3) break;
+      const toks = tokenizeCanonicalServer(s);
+      if (!sentences.some((p) => jaccardServer(toks, tokenizeCanonicalServer(p)) > 0.55)) {
+        sentences.push(ensureSentencePeriodServer(s));
+      }
+    }
+  }
+
+  if (sentences.length < 3 && Array.isArray(clusterTitles)) {
+    for (const ct of clusterTitles) {
+      if (sentences.length >= 3) break;
+      const trimmed = String(ct || '').trim();
+      if (
+        trimmed.length > 15 &&
+        trimmed !== title &&
+        !isNearDuplicateHeadlineServer(trimmed, title)
+      ) {
+        const line = ensureSentencePeriodServer(
+          `Related coverage also highlights ${trimmed.charAt(0).toLowerCase()}${trimmed.slice(1)}`
+        );
+        if (!sentences.some((p) => jaccardServer(tokenizeCanonicalServer(line), tokenizeCanonicalServer(p)) > 0.6)) {
+          sentences.push(line);
+        }
+      }
+    }
+  }
+
+  if (sentences.length < 3) {
+    const tickersText =
+      Array.isArray(relatedTickers) && relatedTickers.length > 0
+        ? relatedTickers.slice(0, 4).join(', ')
+        : '';
+    const anchor = extractAnchorPhraseServer(`${extractedText} ${rssSummary} ${title}`);
+    if (tickersText && anchor) {
+      sentences.push(`Key developments center on ${tickersText} with market focus on ${anchor}.`);
+    } else if (tickersText) {
+      sentences.push(`Market participants are assessing near-term fundamentals and positioning implications for ${tickersText}.`);
+    } else if (anchor) {
+      sentences.push(`Investors are weighing the ${anchor} catalyst against broader rate and sector positioning.`);
+    }
+  }
+
+  if (sentences.length < 3) {
+    const sectorLabel = SERVER_SECTOR_LABELS[sectors?.[0]] || 'Macro & Policy';
+    sentences.push(
+      `Only a limited preview was accessible from the source outlet; ${sectorLabel.toLowerCase()} positioning and peer read-through remain the primary focus.`
+    );
+  }
+
+  const articleSummary = sentences.slice(0, 5).join(' ');
+  const whyItMatters = buildDeterministicMarketImpactServer({
+    title,
+    rssSummary,
+    extractedText,
+    catalyst,
+    sectors,
+    relatedTickers,
+  });
+
+  return { articleSummary, whyItMatters };
+}
+
 function buildCurationPrompt(payload) {
-  const candidates = (payload.candidates || []).slice(0, 30).map((item) => ({
-    clusterId: String(item.clusterId || item.id || ''),
-    title: String(item.title || '').slice(0, 180),
-    summary: String(item.summary || '').slice(0, 180),
-    primarySource: String(item.primarySource || ''),
-    sourceCount: Number(item.sourceCount || 1),
-    catalyst: String(item.catalyst || 'sector_trend'),
-    sectors: Array.isArray(item.sectors) ? item.sectors : [],
-    relatedTickers: Array.isArray(item.relatedTickers) ? item.relatedTickers : [],
-  }));
+  if (payload.mode === 'story') {
+    const storyInput = {
+      title: String(payload.title || '').slice(0, 220),
+      primarySource: String(payload.primarySource || ''),
+      catalyst: String(payload.catalyst || 'sector_trend'),
+      sectors: Array.isArray(payload.sectors) ? payload.sectors : [],
+      relatedTickers: Array.isArray(payload.relatedTickers) ? payload.relatedTickers : [],
+      accessStatus: String(payload.accessStatus || 'paywalled_fallback'),
+      extractedText: String(payload.extractedText || '').slice(0, 2_400),
+      rssSummary: String(payload.rssSummary || '').slice(0, 400),
+      clusterTitles: Array.isArray(payload.clusterTitles)
+        ? payload.clusterTitles.slice(0, 5)
+        : [],
+    };
+    return {
+      systemPrompt:
+        'You are a senior financial news editor summarizing an article so an investor gets every key fact without clicking out. Respond ONLY with valid JSON.',
+      userPrompt: [
+        'Summarize the following story into a cohesive 3-5 sentence Article Summary and a concrete 1-2 sentence Market Impact takeaway.',
+        'Return exact JSON shape:',
+        '{"articleSummary":"3-5 concrete prose sentences...","whyItMatters":"1-2 sentence concrete Market Impact..."}',
+        'Strict Rules:',
+        '- articleSummary: 3 to 5 crisp prose sentences (300-850 chars) covering what the full article actually reports (key facts, figures, rationale, decisions, outlook). NEVER repeat the headline verbatim as sentence 1.',
+        '- Do NOT invent facts not supported by extractedText, rssSummary, or clusterTitles. If accessStatus is "paywalled_fallback", synthesize concisely from available multi-outlet headlines/descriptions without hallucinating details.',
+        '- whyItMatters: concrete transmission channel (rates, margins, valuation, sector/peer read-through). NEVER use generic outlet-count filler like "reported by a primary financial outlet" or "corroborated across N outlets".',
+        `Story Input: ${JSON.stringify(storyInput)}`,
+      ].join('\n'),
+    };
+  }
+
+  const maxCandidates = payload.mode === 'ticker' ? 12 : 36;
+  const candidates = (payload.candidates || [])
+    .slice(0, maxCandidates)
+    .map((item) => ({
+      clusterId: String(item.clusterId || item.id || ''),
+      title: String(item.title || '').slice(0, 180),
+      summary: String(item.summary || '').slice(0, 180),
+      ...(typeof item.extractedExcerpt === 'string' && item.extractedExcerpt.trim()
+        ? { extractedExcerpt: item.extractedExcerpt.trim().slice(0, 1_100) }
+        : {}),
+      primarySource: String(item.primarySource || ''),
+      sourceCount: Number(item.sourceCount || 1),
+      catalyst: String(item.catalyst || 'sector_trend'),
+      sectors: Array.isArray(item.sectors) ? item.sectors : [],
+      relatedTickers: Array.isArray(item.relatedTickers) ? item.relatedTickers : [],
+      ...(payload.mode === 'market'
+        ? {
+            isWithin24h:
+              typeof item.isWithin24h === 'boolean' ? item.isWithin24h : true,
+          }
+        : {}),
+    }));
 
   if (payload.mode === 'ticker') {
     return {
@@ -535,22 +1459,107 @@ function buildCurationPrompt(payload) {
     };
   }
 
+  const activeTabs24h =
+    Array.isArray(payload.activeTabs24h) && payload.activeTabs24h.length > 0
+      ? payload.activeTabs24h.filter((t) => VALID_TAB_IDS.has(t))
+      : Array.from(
+          new Set([
+            ...(candidates.some((c) => c.isWithin24h) ? ['headline'] : []),
+            ...candidates
+              .filter((c) => c.isWithin24h)
+              .flatMap((c) => c.sectors.filter((s) => VALID_SECTORS.has(s))),
+          ])
+        );
+
   return {
     systemPrompt:
       'You are an institutional macro & equity news editor. Respond ONLY with valid JSON.',
     userPrompt: [
-      'Curate the following market news story clusters and synthesize a concise 3-bullet Market Brief.',
+      'Curate the following market news story clusters and synthesize high-signal per-category daily briefs strictly for activeTabs24h.',
       'Return exact JSON shape:',
-      '{"brief":{"overallTone":"Risk-On|Cautious|Risk-Off|Mixed","bullets":["...","...","..."]},"stories":[{"clusterId":"...","impactTier":"high|medium|low","whyItMatters":"...","tone":"bullish|bearish|mixed|neutral","promoteToMarketWindow":false,"sectors":["macro_policy|tech_ai|finance|healthcare|energy|consumer_industrial"],"relatedTickers":["NVDA"]}]}',
-      'Rules: brief.bullets 1-4 items (<=200 chars each); whyItMatters <=220 chars; only set promoteToMarketWindow=true for systemic industry/market movers; stay faithful to candidate clusterIds.',
+      '{"briefs":{"headline":{"overallTone":"Risk-On|Cautious|Risk-Off|Mixed","keyPoints":["Concrete cross-story fact #1 with actors/numbers...","Concrete cross-story fact #2..."],"marketImpact":"1-2 sentence net impact on rates, sectors, or key tickers."},"tech_ai":{"overallTone":"Risk-On|Cautious|Risk-Off|Mixed","keyPoints":["...","..."],"marketImpact":"..."}},"stories":[{"clusterId":"...","impactTier":"critical|high|notable|routine|noise","whyItMatters":"1-2 sentence concrete Market Impact...","articleSummary":"3-5 sentence full-article prose summary (REQUIRED when extractedExcerpt is present)","tone":"bullish|bearish|mixed|neutral","promoteToMarketWindow":false,"sectors":["macro_policy|tech_ai|finance|healthcare|energy|consumer_industrial"],"relatedTickers":["NVDA"]}]}',
+      'Brief Synthesis Rules (High-Signal, Zero Meta-Filler):',
+      `- Generate a briefs[tabId] entry ONLY for tabs listed in activeTabs24h: ${JSON.stringify(activeTabs24h)}. Omit tabs not in activeTabs24h.`,
+      '- Ground each category brief STRICTLY in candidates with isWithin24h=true matching that category ("headline" synthesizes across all 24h market stories; each sector tab synthesizes only 24h stories tagged with that sector).',
+      '- keyPoints: 2-3 (max 4) crisp factual bullets (<=240 chars each) citing specific developments, decisions, actors, and numbers. Synthesize across stories; NEVER copy headlines verbatim.',
+      '- marketImpact: 1-2 crisp sentences (<=300 chars) explaining net impact on rates, yields, sectors, or bellwether stocks.',
+      '- NEVER start any keyPoints item or marketImpact with meta-filler such as "Macro & Policy coverage over the last 24 hours skews bullish across 4 catalysts...", "Broad market coverage over the last 24 hours...", or "Today\'s news leans...". Lead immediately with concrete facts.',
+      'Story Rules:',
+      '- For EVERY candidate that includes extractedExcerpt, generate articleSummary: 3-5 crisp prose sentences (320-850 chars) covering what the full article reports (facts, numbers, decisions, context) so the reader does not need to open the link; NEVER repeat the headline verbatim as sentence 1.',
+      '- For whyItMatters (displayed as Market Impact, <=300 chars): state the concrete market/sector/ticker transmission channel (rates, margins, valuation, peers), NEVER outlet-count boilerplate.',
+      'Impact Tier Rubric (anti-inflation strictness):',
+      '- critical (0-3 items max; use 0 on quiet news days): Only systemic regime shocks (Fed/central bank policy shifts, major CPI/PCE/Jobs/GDP surprises, mega-cap earnings/guidance shocks, $5B+ M&A, major tariffs/antitrust/FDA breakthroughs).',
+      '- high (max ~30% of batch): Major company or sector catalysts (confirmed earnings/guidance, M&A/partnerships, regulatory rulings, multi-outlet corroborated moves).',
+      '- notable: Valid secondary catalysts, single-outlet sector trends, notable analyst upgrades/downgrades.',
+      '- routine: Minor corporate updates, recaps, routine operational PR.',
+      '- noise: Clickbait listicles ("X Stocks to Buy"), speculative opinion fluff.',
+      'Rules: only set promoteToMarketWindow=true for systemic industry/market movers; stay faithful to candidate clusterIds.',
       `Candidates: ${JSON.stringify(candidates)}`,
     ].join('\n'),
+  };
+}
+
+function convertLegacySummaryToBriefFields(rawSummary) {
+  const sentences = splitArticleSentencesServer(rawSummary)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !SERVER_META_FILLER_REGEX.test(s));
+
+  if (sentences.length === 0) {
+    const clean = String(rawSummary || '').trim();
+    if (!clean || SERVER_META_FILLER_REGEX.test(clean)) {
+      return null;
+    }
+    return {
+      keyPoints: [clean.slice(0, 260)],
+      marketImpact: clean.slice(0, 320),
+    };
+  }
+
+  if (sentences.length === 1) {
+    return {
+      keyPoints: [sentences[0].slice(0, 260)],
+      marketImpact: sentences[0].slice(0, 320),
+    };
+  }
+
+  return {
+    keyPoints: sentences.slice(0, -1).slice(0, 3).map((s) => s.slice(0, 260)),
+    marketImpact: sentences[sentences.length - 1].slice(0, 320),
   };
 }
 
 function normalizeLlmJsonOutput(rawParsed, payload, provider, model) {
   if (!rawParsed || typeof rawParsed !== 'object') {
     throw new Error('LLM returned non-object JSON payload');
+  }
+
+  if (payload.mode === 'story') {
+    const articleSummary =
+      typeof rawParsed.articleSummary === 'string'
+        ? rawParsed.articleSummary.trim().slice(0, 950)
+        : '';
+    const whyItMatters =
+      typeof rawParsed.whyItMatters === 'string'
+        ? rawParsed.whyItMatters.trim().slice(0, 320)
+        : '';
+    if (!articleSummary) {
+      throw new Error('LLM story summary missing articleSummary');
+    }
+    return {
+      provider,
+      model,
+      articleSummary,
+      whyItMatters:
+        whyItMatters ||
+        buildDeterministicMarketImpactServer({
+          title: payload.title,
+          rssSummary: payload.rssSummary,
+          extractedText: payload.extractedText,
+          catalyst: payload.catalyst,
+          sectors: payload.sectors,
+          relatedTickers: payload.relatedTickers,
+        }),
+    };
   }
 
   if (payload.mode === 'ticker') {
@@ -579,17 +1588,73 @@ function normalizeLlmJsonOutput(rawParsed, payload, provider, model) {
       .filter(Boolean)
   );
 
-  const rawBrief = rawParsed.brief && typeof rawParsed.brief === 'object' ? rawParsed.brief : {};
-  const overallTone = VALID_OVERALL_TONES.has(rawBrief.overallTone)
-    ? rawBrief.overallTone
-    : 'Mixed';
-  const rawBriefBullets = Array.isArray(rawBrief.bullets) ? rawBrief.bullets : [];
-  const bullets = rawBriefBullets
-    .map((b) => (typeof b === 'string' ? b.trim().slice(0, 220) : ''))
-    .filter(Boolean)
-    .slice(0, 4);
-  if (bullets.length === 0) {
-    bullets.push('Market news brief updated across key macro and equity catalysts.');
+  const briefs = {};
+  if (rawParsed.briefs && typeof rawParsed.briefs === 'object') {
+    for (const [tabId, rawBrief] of Object.entries(rawParsed.briefs)) {
+      if (!VALID_TAB_IDS.has(tabId) || !rawBrief || typeof rawBrief !== 'object') {
+        continue;
+      }
+      const overallTone = VALID_OVERALL_TONES.has(rawBrief.overallTone)
+        ? rawBrief.overallTone
+        : 'Mixed';
+
+      const rawKeyPoints = Array.isArray(rawBrief.keyPoints)
+        ? rawBrief.keyPoints
+            .map((p) => (typeof p === 'string' ? p.trim().slice(0, 260) : ''))
+            .filter((p) => p.length > 0 && !SERVER_META_FILLER_REGEX.test(p))
+            .slice(0, 4)
+        : [];
+      const rawMarketImpact =
+        typeof rawBrief.marketImpact === 'string' &&
+        !SERVER_META_FILLER_REGEX.test(rawBrief.marketImpact)
+          ? rawBrief.marketImpact.trim().slice(0, 320)
+          : '';
+
+      if (rawKeyPoints.length > 0 && rawMarketImpact) {
+        briefs[tabId] = {
+          overallTone,
+          keyPoints: rawKeyPoints,
+          marketImpact: rawMarketImpact,
+        };
+        continue;
+      }
+
+      // Graceful legacy compatibility when model returns { overallTone, summary }
+      if (typeof rawBrief.summary === 'string' && rawBrief.summary.trim()) {
+        const converted = convertLegacySummaryToBriefFields(rawBrief.summary);
+        if (converted) {
+          briefs[tabId] = {
+            overallTone,
+            keyPoints: converted.keyPoints,
+            marketImpact: converted.marketImpact,
+          };
+        }
+      }
+    }
+  }
+
+  // Graceful legacy compatibility when a model returns { brief: { overallTone, bullets } }
+  if (
+    Object.keys(briefs).length === 0 &&
+    rawParsed.brief &&
+    typeof rawParsed.brief === 'object'
+  ) {
+    const legacyTone = VALID_OVERALL_TONES.has(rawParsed.brief.overallTone)
+      ? rawParsed.brief.overallTone
+      : 'Mixed';
+    const legacyBullets = Array.isArray(rawParsed.brief.bullets)
+      ? rawParsed.brief.bullets
+          .map((b) => (typeof b === 'string' ? b.trim().slice(0, 260) : ''))
+          .filter((b) => b.length > 0 && !SERVER_META_FILLER_REGEX.test(b))
+          .slice(0, 4)
+      : [];
+    if (legacyBullets.length > 0) {
+      briefs.headline = {
+        overallTone: legacyTone,
+        keyPoints: legacyBullets,
+        marketImpact: legacyBullets[legacyBullets.length - 1].slice(0, 320),
+      };
+    }
   }
 
   const rawStories = Array.isArray(rawParsed.stories) ? rawParsed.stories : [];
@@ -601,12 +1666,17 @@ function normalizeLlmJsonOutput(rawParsed, payload, provider, model) {
       continue;
     }
     const whyItMatters =
-      typeof item.whyItMatters === 'string' ? item.whyItMatters.trim().slice(0, 240) : '';
+      typeof item.whyItMatters === 'string' ? item.whyItMatters.trim().slice(0, 320) : '';
     if (!whyItMatters) continue;
 
-    const impactTier = VALID_IMPACT_TIERS.has(item.impactTier)
-      ? item.impactTier
-      : 'medium';
+    const rawTier = String(item.impactTier || '').trim().toLowerCase();
+    const impactTier = VALID_IMPACT_TIERS.has(rawTier)
+      ? rawTier
+      : rawTier === 'medium'
+      ? 'notable'
+      : rawTier === 'low'
+      ? 'routine'
+      : 'notable';
     const tone = VALID_TONES.has(item.tone) ? item.tone : 'neutral';
 
     const entry = {
@@ -616,6 +1686,10 @@ function normalizeLlmJsonOutput(rawParsed, payload, provider, model) {
       tone,
       promoteToMarketWindow: Boolean(item.promoteToMarketWindow),
     };
+
+    if (typeof item.articleSummary === 'string' && item.articleSummary.trim()) {
+      entry.articleSummary = item.articleSummary.trim().slice(0, 950);
+    }
 
     if (Array.isArray(item.sectors)) {
       const sectors = item.sectors.filter((s) => VALID_SECTORS.has(s));
@@ -639,12 +1713,20 @@ function normalizeLlmJsonOutput(rawParsed, payload, provider, model) {
   return {
     provider,
     model,
-    brief: {
-      overallTone,
-      bullets,
-    },
+    briefs,
     stories,
   };
+}
+
+/**
+ * Invokes Gemini or an OpenAI-compatible endpoint for single-story summarization.
+ */
+export async function invokeStorySummaryLlm(
+  payload,
+  llmConfig,
+  fetchImpl = globalThis.fetch
+) {
+  return invokeLlmCuration({ ...payload, mode: 'story' }, llmConfig, fetchImpl);
 }
 
 /**
@@ -726,28 +1808,249 @@ export async function invokeLlmCuration(
     }
 
     const data = await response.json();
-    const rawText = data?.choices?.[0]?.message?.content;
-    if (typeof rawText !== 'string' || !rawText.trim()) {
-      throw new Error('OpenAI-compatible upstream returned empty response');
+      const rawText = data?.choices?.[0]?.message?.content;
+      if (typeof rawText !== 'string' || !rawText.trim()) {
+        throw new Error('OpenAI-compatible upstream returned empty response');
+      }
+      const parsed = JSON.parse(stripMarkdownCodeFences(rawText));
+      return normalizeLlmJsonOutput(parsed, payload, 'openai_compatible', model);
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      throw new Error(scrubSecretFromText(rawMsg, apiKey));
     }
-    const parsed = JSON.parse(stripMarkdownCodeFences(rawText));
-    return normalizeLlmJsonOutput(parsed, payload, 'openai_compatible', model);
-  } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    throw new Error(scrubSecretFromText(rawMsg, apiKey));
   }
+
+  /**
+   * Builds the deterministic cache key for server-managed LLM curation responses.
+   * Never used for BYOK requests.
+   */
+  export function buildCurateCacheKey(payload, provider, model) {
+    const clusterIds = (payload.candidates || [])
+      .map((c) => {
+        const id = String(c.clusterId || c.id || '').trim();
+        const hasExcerpt =
+          typeof c.extractedExcerpt === 'string' && c.extractedExcerpt.trim()
+            ? ':ex'
+            : '';
+        return id ? `${id}${hasExcerpt}` : '';
+      })
+      .filter(Boolean)
+      .sort()
+      .join(',');
+    const scope = payload.mode === 'ticker' ? `ticker:${payload.ticker}` : 'market';
+    const activeTabsPart =
+      payload.mode === 'market' && Array.isArray(payload.activeTabs24h)
+        ? [...payload.activeTabs24h].sort().join(',')
+        : '';
+    return `${scope}|${provider}|${model}|${activeTabsPart}|${clusterIds}`;
+  }
+
+  export function buildStorySummaryCacheKey(storyId, sourceUsed, accessStatus, llmConfig) {
+    const modePart = llmConfig
+      ? `${llmConfig.provider}:${llmConfig.model}`
+      : 'deterministic';
+    return `${storyId}|${sourceUsed || 'none'}|${accessStatus}|${modePart}`;
+  }
+
+const SEC_YMD_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
+const SEC_SAFE_DOC_REGEX = /^[A-Za-z0-9._-]+$/;
+const SEC_PRIMARY_FORMS = new Set(['10-Q', '10-K']);
+const SEC_ADR_FORMS = new Set(['20-F', '40-F', '6-K']);
+const SEC_MS_PER_DAY = 86_400_000;
+
+function parseSecYmdMs(ymd) {
+  if (typeof ymd !== 'string') return null;
+  const match = SEC_YMD_REGEX.exec(ymd.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const utcMs = Date.UTC(year, month - 1, day);
+  const check = new Date(utcMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return utcMs;
+}
+
+function formatSecUtcMsToYmd(utcMs) {
+  const d = new Date(utcMs);
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function projectNextQuarterlyEarningsDateYmd(
+  anchorYmd,
+  nowSec = Math.floor(Date.now() / 1000)
+) {
+  const anchorMs = parseSecYmdMs(anchorYmd);
+  if (anchorMs === null) {
+    return null;
+  }
+  const nowDate = new Date(nowSec * 1000);
+  const todayMs = Date.UTC(
+    nowDate.getUTCFullYear(),
+    nowDate.getUTCMonth(),
+    nowDate.getUTCDate()
+  );
+
+  for (let quarter = 1; quarter <= 5; quarter += 1) {
+    let candidateMs = anchorMs + quarter * 91 * SEC_MS_PER_DAY;
+    const utcDay = new Date(candidateMs).getUTCDay();
+    if (utcDay === 6) {
+      candidateMs += 3 * SEC_MS_PER_DAY;
+    } else if (utcDay === 0) {
+      candidateMs += 2 * SEC_MS_PER_DAY;
+    }
+    if (candidateMs >= todayMs) {
+      return formatSecUtcMsToYmd(candidateMs);
+    }
+  }
+  return null;
+}
+
+export function padSecCik10(rawCik) {
+  const digits = String(rawCik ?? '').replace(/\D/g, '');
+  if (!digits) return null;
+  return digits.padStart(10, '0');
+}
+
+function buildSecArchivesDocumentUrl(cik10, accessionNumber, primaryDocument) {
+  const cikNum = Number(cik10);
+  if (!Number.isFinite(cikNum) || cikNum <= 0) {
+    return null;
+  }
+  const rawAccession = String(accessionNumber || '').trim();
+  const accessionNoHyphens = rawAccession.replace(/-/g, '');
+  if (!/^\d+$/.test(accessionNoHyphens)) {
+    return null;
+  }
+  const trimmedDoc = String(primaryDocument || '').trim();
+  const safeDoc =
+    trimmedDoc &&
+    !trimmedDoc.includes('..') &&
+    SEC_SAFE_DOC_REGEX.test(trimmedDoc)
+      ? trimmedDoc
+      : `${rawAccession}-index.htm`;
+  return `https://www.sec.gov/Archives/edgar/data/${cikNum}/${accessionNoHyphens}/${safeDoc}`;
 }
 
 /**
- * Builds the deterministic cache key for server-managed LLM curation responses.
- * Never used for BYOK requests.
+ * Extracts the latest 10-Q / 10-K (with 20-F / 40-F / 6-K ADR fallback) and projects
+ * the next quarterly earnings date from 8-K Item 2.02 or latest periodic filing cadence.
  */
-export function buildCurateCacheKey(payload, provider, model) {
-  const clusterIds = (payload.candidates || [])
-    .map((c) => String(c.clusterId || c.id || '').trim())
-    .filter(Boolean)
-    .sort()
-    .join(',');
-  const scope = payload.mode === 'ticker' ? `ticker:${payload.ticker}` : 'market';
-  return `${scope}|${provider}|${model}|${clusterIds}`;
+export function extractLatestSecEarningsFromSubmissions(
+  submissionsJson,
+  cik10,
+  nowSec = Math.floor(Date.now() / 1000)
+) {
+  const secSearchUrl = cik10
+    ? `https://www.sec.gov/edgar/browse/?CIK=${cik10}`
+    : SEC_EDGAR_SEARCH_URL;
+
+  const recent = submissionsJson?.filings?.recent;
+  if (!recent || typeof recent !== 'object') {
+    return {
+      latestFiling: null,
+      secSearchUrl,
+      nextEarningsDate: null,
+    };
+  }
+
+  const forms = Array.isArray(recent.form) ? recent.form : [];
+  const filingDates = Array.isArray(recent.filingDate) ? recent.filingDate : [];
+  const reportDates = Array.isArray(recent.reportDate) ? recent.reportDate : [];
+  const accessionNumbers = Array.isArray(recent.accessionNumber)
+    ? recent.accessionNumber
+    : [];
+  const primaryDocuments = Array.isArray(recent.primaryDocument)
+    ? recent.primaryDocument
+    : [];
+  const itemsList = Array.isArray(recent.items) ? recent.items : [];
+
+  let latestPrimaryFiling = null;
+  let latestAdrFiling = null;
+  let latest8k202Date = null;
+
+  for (let i = 0; i < forms.length; i += 1) {
+    const form = String(forms[i] || '').trim().toUpperCase();
+    const filingDate = String(filingDates[i] || '').trim();
+    if (!SEC_YMD_REGEX.test(filingDate)) {
+      continue;
+    }
+
+    if (form === '8-K') {
+      const itemVal = itemsList[i];
+      const hasItem202 = Array.isArray(itemVal)
+        ? itemVal.some((entry) => String(entry).trim() === '2.02')
+        : typeof itemVal === 'string' &&
+          /(?:^|[\s,])2\.02(?:$|[\s,])/.test(itemVal);
+      if (hasItem202 && (!latest8k202Date || filingDate > latest8k202Date)) {
+        latest8k202Date = filingDate;
+      }
+      continue;
+    }
+
+    const isPrimary = SEC_PRIMARY_FORMS.has(form);
+    const isAdr = !isPrimary && SEC_ADR_FORMS.has(form);
+    if (!isPrimary && !isAdr) {
+      continue;
+    }
+
+    const url = buildSecArchivesDocumentUrl(
+      cik10,
+      accessionNumbers[i],
+      primaryDocuments[i]
+    );
+    if (!url) {
+      continue;
+    }
+
+    const rawReportDate = String(reportDates[i] || '').trim();
+    const reportDate = SEC_YMD_REGEX.test(rawReportDate) ? rawReportDate : null;
+    const candidate = {
+      form,
+      filingDate,
+      reportDate,
+      url,
+    };
+
+    if (isPrimary) {
+      if (
+        !latestPrimaryFiling ||
+        candidate.filingDate > latestPrimaryFiling.filingDate
+      ) {
+        latestPrimaryFiling = candidate;
+      }
+    } else if (
+      !latestAdrFiling ||
+      candidate.filingDate > latestAdrFiling.filingDate
+    ) {
+      latestAdrFiling = candidate;
+    }
+  }
+
+  const latestFiling = latestPrimaryFiling ?? latestAdrFiling;
+  const cadenceAnchorYmd =
+    latest8k202Date &&
+    (!latestFiling || latest8k202Date > latestFiling.filingDate)
+      ? latest8k202Date
+      : latestFiling?.filingDate ?? null;
+
+  const nextEarningsDate = cadenceAnchorYmd
+    ? projectNextQuarterlyEarningsDateYmd(cadenceAnchorYmd, nowSec)
+    : null;
+
+  return {
+    latestFiling,
+    secSearchUrl,
+    nextEarningsDate,
+  };
 }

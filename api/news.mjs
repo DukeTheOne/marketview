@@ -1,37 +1,66 @@
 import {
+  ALLOWED_ARTICLE_HOST_SUFFIXES,
   ALLOWED_NEWS_FEEDS,
+  ARTICLE_EXTRACT_TTL_MS,
+  ARTICLE_FETCH_TIMEOUT_MS,
+  ARTICLES_BATCH_MAX_BODY_BYTES,
+  BELLWETHER_CIK_BY_TICKER,
   buildCurateCacheKey,
+  buildDeterministicStorySummaryServer,
+  buildStorySummaryCacheKey,
   buildYahooTickerRssUrl,
   CURATE_MAX_BODY_BYTES,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_OPENAI_BASE_URL,
   DEFAULT_OPENAI_MODEL,
+  EARNINGS_CACHE_CONTROL_HEADER,
+  extractArticleContentFromHtml,
+  extractLatestSecEarningsFromSubmissions,
   FEED_CACHE_CONTROL_HEADER,
   FEED_FETCH_TIMEOUT_MS,
+  fetchAndExtractClusterArticle,
   fetchWithTimeout,
+  getArticleSourcePriority,
   getRequestHeader,
   getServerLlmStatus,
   invokeLlmCuration,
+  invokeStorySummaryLlm,
   NEWS_BROWSER_USER_AGENT,
   NEWS_CURATE_TTL_MS,
+  NEWS_EARNINGS_TTL_MS,
   NEWS_FEED_TTL_MS,
   NEWS_TICKER_TTL_MS,
+  padSecCik10,
   parseNewsRssXml,
   resolveNewsRoute,
+  SEC_COMPANY_TICKERS_TTL_MS,
+  SEC_EDGAR_SEARCH_URL,
+  SEC_EDGAR_USER_AGENT,
+  STORY_SUMMARY_TTL_MS,
+  VALID_TAB_IDS,
+  validateArticleFetchUrl,
   validateLlmBaseUrl,
   validateTickerSymbol,
 } from './news-shared.mjs';
 
 export {
+  ALLOWED_ARTICLE_HOST_SUFFIXES,
   ALLOWED_NEWS_FEEDS,
   ALLOWED_NEWS_FEED_IDS,
   ALLOWED_NEWS_FEED_URLS,
+  BELLWETHER_CIK_BY_TICKER,
+  EARNINGS_CACHE_CONTROL_HEADER,
   FEED_CACHE_CONTROL_HEADER,
   TICKER_SYMBOL_REGEX,
   buildYahooTickerRssUrl,
+  extractArticleContentFromHtml,
+  extractLatestSecEarningsFromSubmissions,
+  fetchAndExtractClusterArticle,
+  getArticleSourcePriority,
   getServerLlmStatus,
   parseNewsRssXml,
   resolveNewsRoute,
+  validateArticleFetchUrl,
   validateLlmBaseUrl,
   validateTickerSymbol,
 } from './news-shared.mjs';
@@ -75,24 +104,26 @@ function isHtmlErrorBody(text) {
   return head.startsWith('<!doctype html') || head.startsWith('<html');
 }
 
-async function readCurateJsonBody(req) {
+async function readCurateJsonBody(req, maxBodyBytes = CURATE_MAX_BODY_BYTES) {
+  const limitKb = Math.round(maxBodyBytes / 1024);
+  const limitMsg = `Request body exceeds ${limitKb} KB limit`;
   const rawContentLength = getRequestHeader(req, 'content-length');
   if (rawContentLength !== undefined) {
     const declaredBytes = Number(rawContentLength);
-    if (Number.isFinite(declaredBytes) && declaredBytes > CURATE_MAX_BODY_BYTES) {
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBodyBytes) {
       return {
         errorStatus: 413,
-        errorMessage: 'Request body exceeds 64 KB limit',
+        errorMessage: limitMsg,
       };
     }
   }
 
   if (req && req.body !== undefined) {
     if (typeof req.body === 'string') {
-      if (Buffer.byteLength(req.body, 'utf-8') > CURATE_MAX_BODY_BYTES) {
+      if (Buffer.byteLength(req.body, 'utf-8') > maxBodyBytes) {
         return {
           errorStatus: 413,
-          errorMessage: 'Request body exceeds 64 KB limit',
+          errorMessage: limitMsg,
         };
       }
       if (!req.body.trim()) {
@@ -106,10 +137,10 @@ async function readCurateJsonBody(req) {
     }
 
     if (Buffer.isBuffer(req.body) || req.body instanceof Uint8Array) {
-      if (req.body.byteLength > CURATE_MAX_BODY_BYTES) {
+      if (req.body.byteLength > maxBodyBytes) {
         return {
           errorStatus: 413,
-          errorMessage: 'Request body exceeds 64 KB limit',
+          errorMessage: limitMsg,
         };
       }
       const text = Buffer.from(req.body).toString('utf-8');
@@ -125,10 +156,10 @@ async function readCurateJsonBody(req) {
 
     if (typeof req.body === 'object' && req.body !== null) {
       const serialized = JSON.stringify(req.body);
-      if (Buffer.byteLength(serialized, 'utf-8') > CURATE_MAX_BODY_BYTES) {
+      if (Buffer.byteLength(serialized, 'utf-8') > maxBodyBytes) {
         return {
           errorStatus: 413,
-          errorMessage: 'Request body exceeds 64 KB limit',
+          errorMessage: limitMsg,
         };
       }
       return { data: req.body };
@@ -137,10 +168,10 @@ async function readCurateJsonBody(req) {
 
   if (req && typeof req.text === 'function') {
     const text = await req.text();
-    if (Buffer.byteLength(text, 'utf-8') > CURATE_MAX_BODY_BYTES) {
+    if (Buffer.byteLength(text, 'utf-8') > maxBodyBytes) {
       return {
         errorStatus: 413,
-        errorMessage: 'Request body exceeds 64 KB limit',
+        errorMessage: limitMsg,
       };
     }
     if (!text.trim()) {
@@ -163,10 +194,10 @@ async function readCurateJsonBody(req) {
         ? Buffer.from(chunk, 'utf-8')
         : Buffer.from(chunk);
       totalBytes += buf.byteLength;
-      if (totalBytes > CURATE_MAX_BODY_BYTES) {
+      if (totalBytes > maxBodyBytes) {
         return {
           errorStatus: 413,
-          errorMessage: 'Request body exceeds 64 KB limit',
+          errorMessage: limitMsg,
         };
       }
       chunks.push(buf);
@@ -195,6 +226,16 @@ export function createNewsProxyHandler(options = {}) {
   const feedTtlMs = Number(options.feedTtlMs ?? NEWS_FEED_TTL_MS);
   const tickerTtlMs = Number(options.tickerTtlMs ?? NEWS_TICKER_TTL_MS);
   const curateTtlMs = Number(options.curateTtlMs ?? NEWS_CURATE_TTL_MS);
+  const earningsTtlMs = Number(options.earningsTtlMs ?? NEWS_EARNINGS_TTL_MS);
+  const articleExtractTtlMs = Number(
+    options.articleExtractTtlMs ?? ARTICLE_EXTRACT_TTL_MS
+  );
+  const storySummaryTtlMs = Number(
+    options.storySummaryTtlMs ?? STORY_SUMMARY_TTL_MS
+  );
+  const articleTimeoutMs = Number(
+    options.articleTimeoutMs ?? ARTICLE_FETCH_TIMEOUT_MS
+  );
   const feedTimeoutMs = Number(options.feedTimeoutMs ?? FEED_FETCH_TIMEOUT_MS);
 
   /** @type {{ payload: any; timestamp: number } | null} */
@@ -208,9 +249,29 @@ export function createNewsProxyHandler(options = {}) {
   const tickerInFlight = new Map();
 
   /** @type {Map<string, { payload: any; timestamp: number }>} */
+  const earningsCache = new Map();
+  /** @type {Map<string, Promise<any>>} */
+  const earningsInFlight = new Map();
+
+  /** @type {{ map: Map<string, string>; timestamp: number } | null} */
+  let companyTickersCache = null;
+  /** @type {Promise<Map<string, string>> | null} */
+  let companyTickersInFlight = null;
+
+  /** @type {Map<string, { payload: any; timestamp: number }>} */
   const curateCache = new Map();
   /** @type {Map<string, Promise<any>>} */
   const curateInFlight = new Map();
+
+  /** @type {Map<string, { result: any; timestamp: number }>} */
+  const articleExtractCache = new Map();
+  /** @type {Map<string, Promise<any>>} */
+  const articleExtractInFlight = new Map();
+
+  /** @type {Map<string, { payload: any; timestamp: number }>} */
+  const storySummaryCache = new Map();
+  /** @type {Map<string, Promise<any>>} */
+  const storySummaryInFlight = new Map();
 
   async function fetchMarketFeeds(fetchImpl) {
     const fetchedAt = Math.floor(Date.now() / 1000);
@@ -414,6 +475,170 @@ export function createNewsProxyHandler(options = {}) {
     }
   }
 
+  async function loadSecCompanyTickersMap(fetchImpl) {
+    const now = Date.now();
+    if (
+      companyTickersCache &&
+      now - companyTickersCache.timestamp < SEC_COMPANY_TICKERS_TTL_MS
+    ) {
+      return companyTickersCache.map;
+    }
+
+    if (!companyTickersInFlight) {
+      companyTickersInFlight = (async () => {
+        const response = await fetchWithTimeout(
+          fetchImpl,
+          'https://www.sec.gov/files/company_tickers.json',
+          {
+            method: 'GET',
+            headers: {
+              'User-Agent': SEC_EDGAR_USER_AGENT,
+              Accept: 'application/json',
+            },
+          },
+          feedTimeoutMs
+        );
+        if (!response.ok) {
+          throw new Error(
+            `SEC company_tickers.json returned HTTP ${response.status}`
+          );
+        }
+        const rawJson = await response.json();
+        const nextMap = new Map();
+        if (rawJson && typeof rawJson === 'object') {
+          for (const entry of Object.values(rawJson)) {
+            if (!entry || typeof entry !== 'object') continue;
+            const ticker = String(entry.ticker || '').trim().toUpperCase();
+            const cik10 = padSecCik10(entry.cik_str);
+            if (ticker && cik10 && !nextMap.has(ticker)) {
+              nextMap.set(ticker, cik10);
+            }
+          }
+        }
+        companyTickersCache = { map: nextMap, timestamp: Date.now() };
+        return nextMap;
+      })().finally(() => {
+        companyTickersInFlight = null;
+      });
+    }
+
+    return companyTickersInFlight;
+  }
+
+  async function resolveSecCik10(symbol, fetchImpl) {
+    const dashedSymbol = symbol.replace(/\./g, '-');
+    const fastHit =
+      BELLWETHER_CIK_BY_TICKER[symbol] ??
+      BELLWETHER_CIK_BY_TICKER[dashedSymbol];
+    if (fastHit) {
+      return fastHit;
+    }
+
+    const secMap = await loadSecCompanyTickersMap(fetchImpl);
+    return secMap.get(symbol) ?? secMap.get(dashedSymbol) ?? null;
+  }
+
+  async function fetchSecEarnings(symbol, fetchImpl) {
+    const fetchedAt = Math.floor(Date.now() / 1000);
+    const cik10 = await resolveSecCik10(symbol, fetchImpl);
+    if (!cik10) {
+      return {
+        ticker: symbol,
+        latestFiling: null,
+        secSearchUrl: SEC_EDGAR_SEARCH_URL,
+        nextEarningsDate: null,
+        nextEarningsTiming: 'unknown',
+        isNextEarningsEstimated: true,
+        fetchedAt,
+      };
+    }
+
+    const submissionsUrl = `https://data.sec.gov/submissions/CIK${cik10}.json`;
+    const response = await fetchWithTimeout(
+      fetchImpl,
+      submissionsUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': SEC_EDGAR_USER_AGENT,
+          Accept: 'application/json',
+        },
+      },
+      feedTimeoutMs
+    );
+
+    if (!response.ok) {
+      throw new Error(`SEC EDGAR submissions returned HTTP ${response.status}`);
+    }
+
+    const submissionsJson = await response.json();
+    const extracted = extractLatestSecEarningsFromSubmissions(
+      submissionsJson,
+      cik10,
+      fetchedAt
+    );
+
+    return {
+      ticker: symbol,
+      latestFiling: extracted.latestFiling,
+      secSearchUrl: extracted.secSearchUrl,
+      nextEarningsDate: extracted.nextEarningsDate,
+      nextEarningsTiming: 'unknown',
+      isNextEarningsEstimated: true,
+      fetchedAt,
+    };
+  }
+
+  async function handleEarnings(req, res, searchParams, fetchImpl) {
+    if (req?.method && req.method !== 'GET' && req.method !== 'HEAD') {
+      return sendJson(res, 405, { error: 'Method Not Allowed' });
+    }
+
+    const rawSymbol = req?.query?.symbol ?? searchParams.get('symbol');
+    const symbolValue = Array.isArray(rawSymbol) ? rawSymbol[0] : rawSymbol;
+    const symbol = validateTickerSymbol(symbolValue);
+    if (!symbol) {
+      return sendJson(res, 400, { error: 'Invalid ticker symbol' });
+    }
+
+    const now = Date.now();
+    const cached = earningsCache.get(symbol);
+    if (cached && now - cached.timestamp < earningsTtlMs) {
+      return sendJson(res, 200, cached.payload, {
+        'Cache-Control': EARNINGS_CACHE_CONTROL_HEADER,
+        'X-MarketView-Cache': 'HIT',
+      });
+    }
+
+    let requestPromise = earningsInFlight.get(symbol);
+    if (!requestPromise) {
+      requestPromise = fetchSecEarnings(symbol, fetchImpl).finally(() => {
+        earningsInFlight.delete(symbol);
+      });
+      earningsInFlight.set(symbol, requestPromise);
+    }
+
+    try {
+      const payload = await requestPromise;
+      earningsCache.set(symbol, { payload, timestamp: Date.now() });
+      return sendJson(res, 200, payload, {
+        'Cache-Control': EARNINGS_CACHE_CONTROL_HEADER,
+        'X-MarketView-Cache': 'MISS',
+      });
+    } catch (err) {
+      if (cached) {
+        return sendJson(res, 200, cached.payload, {
+          'Cache-Control': EARNINGS_CACHE_CONTROL_HEADER,
+          'X-MarketView-Cache': 'STALE',
+        });
+      }
+      return sendJson(res, 502, {
+        error: 'SEC EDGAR earnings upstream unavailable',
+        details: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   async function handleStatus(req, res, env) {
     if (req?.method && req.method !== 'GET' && req.method !== 'HEAD') {
       return sendJson(res, 405, { error: 'Method Not Allowed' });
@@ -422,6 +647,365 @@ export function createNewsProxyHandler(options = {}) {
     const status = getServerLlmStatus(env);
     return sendJson(res, 200, status, {
       'Cache-Control': 'no-store',
+    });
+  }
+
+  function resolveRequestLlmConfig(req, env) {
+    const rawByokKey = getRequestHeader(req, 'x-marketview-llm-key');
+    const byokKey = typeof rawByokKey === 'string' ? rawByokKey.trim() : '';
+
+    if (byokKey) {
+      const rawProvider = getRequestHeader(req, 'x-marketview-llm-provider');
+      const provider =
+        typeof rawProvider === 'string' && rawProvider.trim()
+          ? rawProvider.trim().toLowerCase()
+          : 'gemini';
+
+      if (provider !== 'gemini' && provider !== 'openai_compatible') {
+        return { errorStatus: 400, errorMessage: 'Unsupported LLM provider' };
+      }
+
+      const rawBaseUrl = getRequestHeader(req, 'x-marketview-llm-base-url');
+      let validatedBaseUrl = DEFAULT_OPENAI_BASE_URL;
+      if (typeof rawBaseUrl === 'string' && rawBaseUrl.trim()) {
+        const checked = validateLlmBaseUrl(rawBaseUrl);
+        if (!checked) {
+          return {
+            errorStatus: 400,
+            errorMessage: 'Invalid LLM baseUrl: HTTPS or localhost required',
+          };
+        }
+        validatedBaseUrl = checked;
+      }
+
+      const rawModel = getRequestHeader(req, 'x-marketview-llm-model');
+      const model =
+        (typeof rawModel === 'string' && rawModel.trim()) ||
+        (provider === 'gemini' ? DEFAULT_GEMINI_MODEL : DEFAULT_OPENAI_MODEL);
+
+      return {
+        isByok: true,
+        llmConfig: {
+          provider,
+          apiKey: byokKey,
+          model,
+          baseUrl: provider === 'openai_compatible' ? validatedBaseUrl : undefined,
+        },
+      };
+    }
+
+    const geminiKey =
+      typeof env?.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
+    const openaiKey =
+      typeof env?.OPENAI_API_KEY === 'string' ? env.OPENAI_API_KEY.trim() : '';
+
+    if (!geminiKey && !openaiKey) {
+      return { isByok: false, llmConfig: null };
+    }
+
+    if (geminiKey) {
+      return {
+        isByok: false,
+        llmConfig: {
+          provider: 'gemini',
+          apiKey: geminiKey,
+          model:
+            (typeof env?.GEMINI_MODEL === 'string' && env.GEMINI_MODEL.trim()) ||
+            DEFAULT_GEMINI_MODEL,
+        },
+      };
+    }
+
+    const rawServerBaseUrl =
+      typeof env?.OPENAI_BASE_URL === 'string' ? env.OPENAI_BASE_URL.trim() : '';
+    let baseUrl = DEFAULT_OPENAI_BASE_URL;
+    if (rawServerBaseUrl) {
+      const checked = validateLlmBaseUrl(rawServerBaseUrl);
+      if (!checked) {
+        return {
+          errorStatus: 500,
+          errorMessage: 'Invalid server OPENAI_BASE_URL configuration',
+        };
+      }
+      baseUrl = checked;
+    }
+
+    return {
+      isByok: false,
+      llmConfig: {
+        provider: 'openai_compatible',
+        apiKey: openaiKey,
+        baseUrl,
+        model:
+          (typeof env?.OPENAI_MODEL === 'string' && env.OPENAI_MODEL.trim()) ||
+          DEFAULT_OPENAI_MODEL,
+      },
+    };
+  }
+
+  async function handleArticles(req, res, fetchImpl) {
+    if (req?.method && req.method !== 'POST') {
+      return sendJson(
+        res,
+        405,
+        { error: 'Method Not Allowed' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    const parsedBody = await readCurateJsonBody(req, ARTICLES_BATCH_MAX_BODY_BYTES);
+    if (parsedBody.errorStatus) {
+      return sendJson(
+        res,
+        parsedBody.errorStatus,
+        { error: parsedBody.errorMessage },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    const body = parsedBody.data;
+    if (!body || typeof body !== 'object' || !Array.isArray(body.clusters)) {
+      return sendJson(
+        res,
+        400,
+        { error: 'Invalid articles batch payload: clusters array required' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    if (body.clusters.length === 0 || body.clusters.length > 6) {
+      return sendJson(
+        res,
+        400,
+        { error: 'Clusters array must contain between 1 and 6 items' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    for (const cluster of body.clusters) {
+      if (
+        !cluster ||
+        typeof cluster !== 'object' ||
+        typeof cluster.clusterId !== 'string' ||
+        !cluster.clusterId.trim() ||
+        !Array.isArray(cluster.sources)
+      ) {
+        return sendJson(
+          res,
+          400,
+          { error: 'Each cluster requires clusterId and sources array' },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+    }
+
+    const settled = await Promise.allSettled(
+      body.clusters.map((cluster) =>
+        fetchAndExtractClusterArticle(
+          cluster,
+          fetchImpl,
+          articleExtractCache,
+          articleExtractInFlight,
+          { ttlMs: articleExtractTtlMs, timeoutMs: articleTimeoutMs }
+        )
+      )
+    );
+
+    const results = body.clusters.map((cluster, idx) => {
+      const outcome = settled[idx];
+      if (outcome && outcome.status === 'fulfilled') {
+        return outcome.value;
+      }
+      return {
+        clusterId: String(cluster.clusterId).trim(),
+        extractedText: '',
+        extractedSentences: [],
+        sourceUsed: null,
+        accessStatus: 'paywalled_fallback',
+      };
+    });
+
+    return sendJson(
+      res,
+      200,
+      {
+        results,
+        fetchedAt: Math.floor(Date.now() / 1000),
+      },
+      { 'Cache-Control': 'no-store' }
+    );
+  }
+
+  async function handleStorySummary(req, res, fetchImpl, env) {
+    if (req?.method && req.method !== 'POST') {
+      return sendJson(
+        res,
+        405,
+        { error: 'Method Not Allowed' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    const parsedBody = await readCurateJsonBody(req, ARTICLES_BATCH_MAX_BODY_BYTES);
+    if (parsedBody.errorStatus) {
+      return sendJson(
+        res,
+        parsedBody.errorStatus,
+        { error: parsedBody.errorMessage },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    const body = parsedBody.data;
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      typeof body.storyId !== 'string' ||
+      !body.storyId.trim() ||
+      typeof body.title !== 'string' ||
+      !body.title.trim()
+    ) {
+      return sendJson(
+        res,
+        400,
+        { error: 'Invalid story summary request: storyId and title required' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    const resolvedLlm = resolveRequestLlmConfig(req, env);
+    if (resolvedLlm.errorStatus) {
+      return sendJson(
+        res,
+        resolvedLlm.errorStatus,
+        { error: resolvedLlm.errorMessage },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    const storyId = body.storyId.trim();
+    const title = body.title.trim();
+    const primarySource =
+      typeof body.primarySource === 'string' && body.primarySource.trim()
+        ? body.primarySource.trim()
+        : 'Source';
+    const catalyst =
+      typeof body.catalyst === 'string' ? body.catalyst : 'sector_trend';
+    const sectors = Array.isArray(body.sectors) ? body.sectors : ['macro_policy'];
+    const relatedTickers = Array.isArray(body.relatedTickers)
+      ? body.relatedTickers
+      : [];
+    const sources = Array.isArray(body.sources) ? body.sources : [];
+    const rssSummary = typeof body.rssSummary === 'string' ? body.rssSummary : '';
+    const clusterTitles = sources
+      .map((s) => (s && typeof s.title === 'string' ? s.title : ''))
+      .filter(Boolean);
+
+    const extracted = await fetchAndExtractClusterArticle(
+      { clusterId: storyId, title, sources },
+      fetchImpl,
+      articleExtractCache,
+      articleExtractInFlight,
+      { ttlMs: articleExtractTtlMs, timeoutMs: articleTimeoutMs }
+    );
+
+    const { isByok, llmConfig } = resolvedLlm;
+
+    const buildSummaryPayload = async () => {
+      if (llmConfig) {
+        try {
+          const llmResult = await invokeStorySummaryLlm(
+            {
+              title,
+              primarySource: extracted.sourceUsed ?? primarySource,
+              catalyst,
+              sectors,
+              relatedTickers,
+              extractedText: extracted.extractedText,
+              rssSummary,
+              clusterTitles,
+              accessStatus: extracted.accessStatus,
+            },
+            llmConfig,
+            fetchImpl
+          );
+          return {
+            storyId,
+            articleSummary: llmResult.articleSummary,
+            whyItMatters: llmResult.whyItMatters,
+            accessStatus: extracted.accessStatus,
+            sourceUsed: extracted.sourceUsed,
+            curationMode:
+              llmResult.provider === 'gemini'
+                ? 'llm_gemini'
+                : 'llm_openai_compatible',
+            modelLabel: llmResult.model,
+            fetchedAt: Math.floor(Date.now() / 1000),
+          };
+        } catch {
+          // Graceful fallback to deterministic extractive summary on LLM failure/timeout
+        }
+      }
+
+      const deterministic = buildDeterministicStorySummaryServer({
+        title,
+        catalyst,
+        sectors,
+        relatedTickers,
+        extractedText: extracted.extractedText,
+        extractedSentences: extracted.extractedSentences,
+        rssSummary,
+        clusterTitles,
+      });
+
+      return {
+        storyId,
+        articleSummary: deterministic.articleSummary,
+        whyItMatters: deterministic.whyItMatters,
+        accessStatus: extracted.accessStatus,
+        sourceUsed: extracted.sourceUsed,
+        curationMode: 'deterministic',
+        modelLabel: null,
+        fetchedAt: Math.floor(Date.now() / 1000),
+      };
+    };
+
+    if (isByok) {
+      const payload = await buildSummaryPayload();
+      return sendJson(res, 200, payload, {
+        'Cache-Control': 'no-store',
+        'X-MarketView-Cache': 'BYPASS',
+      });
+    }
+
+    const cacheKey = buildStorySummaryCacheKey(
+      storyId,
+      extracted.sourceUsed,
+      extracted.accessStatus,
+      llmConfig
+    );
+    const now = Date.now();
+    const cached = storySummaryCache.get(cacheKey);
+    if (cached && now - cached.timestamp < storySummaryTtlMs) {
+      return sendJson(res, 200, cached.payload, {
+        'Cache-Control': 'private, max-age=1800',
+        'X-MarketView-Cache': 'HIT',
+      });
+    }
+
+    let pending = storySummaryInFlight.get(cacheKey);
+    if (!pending) {
+      pending = buildSummaryPayload().finally(() => {
+        storySummaryInFlight.delete(cacheKey);
+      });
+      storySummaryInFlight.set(cacheKey, pending);
+    }
+
+    const payload = await pending;
+    storySummaryCache.set(cacheKey, { payload, timestamp: Date.now() });
+    return sendJson(res, 200, payload, {
+      'Cache-Control': 'private, max-age=1800',
+      'X-MarketView-Cache': 'MISS',
     });
   }
 
@@ -487,10 +1071,34 @@ export function createNewsProxyHandler(options = {}) {
       );
     }
 
+    const activeTabs24h =
+      mode === 'market' && Array.isArray(body.activeTabs24h)
+        ? Array.from(
+            new Set(
+              body.activeTabs24h.filter(
+                (t) => typeof t === 'string' && VALID_TAB_IDS.has(t)
+              )
+            )
+          )
+        : undefined;
+
+    const normalizedCandidates = body.candidates.slice(0, 40).map((item) => {
+      if (!item || typeof item !== 'object') {
+        return item;
+      }
+      return {
+        ...item,
+        ...(typeof item.isWithin24h === 'boolean'
+          ? { isWithin24h: item.isWithin24h }
+          : {}),
+      };
+    });
+
     const normalizedPayload = {
       mode,
       ...(validatedTicker ? { ticker: validatedTicker } : {}),
-      candidates: body.candidates.slice(0, 40),
+      ...(activeTabs24h ? { activeTabs24h } : {}),
+      candidates: normalizedCandidates,
     };
 
     const rawByokKey = getRequestHeader(req, 'x-marketview-llm-key');
@@ -670,11 +1278,20 @@ export function createNewsProxyHandler(options = {}) {
     if (route === 'ticker') {
       return handleTicker(req, res, searchParams, fetchImpl);
     }
+    if (route === 'earnings') {
+      return handleEarnings(req, res, searchParams, fetchImpl);
+    }
     if (route === 'status') {
       return handleStatus(req, res, env);
     }
     if (route === 'curate') {
       return handleCurate(req, res, fetchImpl, env);
+    }
+    if (route === 'articles') {
+      return handleArticles(req, res, fetchImpl);
+    }
+    if (route === 'story-summary') {
+      return handleStorySummary(req, res, fetchImpl, env);
     }
 
     return sendJson(res, 400, { error: 'Unsupported news proxy route' });
@@ -683,7 +1300,11 @@ export function createNewsProxyHandler(options = {}) {
   handleRequest.clearCache = () => {
     feedCache = null;
     tickerCache.clear();
+    earningsCache.clear();
+    companyTickersCache = null;
     curateCache.clear();
+    articleExtractCache.clear();
+    storySummaryCache.clear();
   };
 
   return handleRequest;

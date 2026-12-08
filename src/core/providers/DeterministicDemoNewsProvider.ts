@@ -1,24 +1,64 @@
 import {
-  buildMarketNewsBrief,
+  attachPrefetchedExtracts,
+  buildDeterministicMarketImpact,
+  buildExtractiveArticleSummary,
+  buildMarketNewsBriefsByTab,
   buildScoredNewsStories,
+  projectNextQuarterlyEarningsDate,
+  selectPrefetchArticleClusters,
 } from '../analytics/newsScoring';
 import { TickerSymbolSchema } from '../schemas/market';
 import {
   LlmServerStatusSchema,
   MarketNewsSnapshotSchema,
   RawNewsArticleSchema,
+  StorySummaryResultSchema,
+  TickerEarningsSnapshotSchema,
   TickerNewsSnapshotSchema,
+  type BatchArticleExtractItem,
   type ByokLlmConfig,
   type LlmServerStatus,
   type LlmTickerBriefResponse,
   type MarketNewsSnapshot,
   type NewsStory,
   type RawNewsArticle,
+  type StorySummaryResult,
+  type TickerEarningsSnapshot,
   type TickerNewsSnapshot,
 } from '../schemas/news';
 import type { NewsDataProvider, NewsQueryOptions } from './NewsDataProvider';
 
 const BASE_DEMO_ANCHOR_SEC = 1765000000;
+
+const DEMO_CIK_BY_TICKER: Record<string, number> = {
+  AAPL: 320193,
+  NVDA: 1045810,
+  MSFT: 789019,
+  GOOG: 1652044,
+  GOOGL: 1652044,
+  AMZN: 1018724,
+  META: 1326801,
+  TSLA: 1318605,
+  JPM: 19617,
+  LLY: 59478,
+};
+
+function hashTickerSeed(ticker: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < ticker.length; i += 1) {
+    hash ^= ticker.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function formatUtcSecToYmd(unixSec: number): string {
+  const d = new Date(unixSec * 1000);
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
 
 function buildDemoMarketArticles(anchorSec: number): RawNewsArticle[] {
   const specs: Array<Omit<RawNewsArticle, 'id'>> = [
@@ -259,6 +299,36 @@ function buildDemoTickerOnlyArticles(
   );
 }
 
+const DEMO_ARTICLE_BODIES_BY_SLUG: Record<string, string> = {
+  'fed-signals-patient-rate-cuts':
+    'Federal Reserve officials stressed that upcoming rate-cut timing hinges on sustained services disinflation rather than single-month goods swings. Policymakers noted that shelter and non-housing services inflation remained sticky above the central bank’s 2% target during the latest quarter. Benchmark 10-year Treasury yields held near 4.25% as interest-rate futures pared back expectations for an immediate easing move. Market participants now assign higher odds to a gradual two-cut path over the second half of the year.',
+  'nvidia-google-cloud-ai-partnership':
+    'Nvidia and Google Cloud announced a multi-year infrastructure expansion deploying next-generation Blackwell GPU clusters across enterprise cloud regions in North America and Europe. Under the agreement, Google Cloud will integrate Nvidia NIM inference microservices directly into Vertex AI workflows for Fortune 500 customers. Executives stated that enterprise demand for sovereign AI compute capacity exceeded initial 2026 forecasts by more than 30%. Supply-chain partners including TSMC and high-bandwidth memory vendors are ramping wafer allocations to support the rollout.',
+  'jpmorgan-goldman-ib-pipeline':
+    'JPMorgan and Goldman Sachs reported a 22% year-over-year pickup in announced corporate M&A mandates and investment-grade debt underwriting during the current quarter. CFO commentary highlighted tighter corporate credit spreads and stabilizing long-end yields as key catalysts unlocking delayed sponsor-backed buyouts. Advisory pipelines across technology, healthcare, and industrial roll-ups have reached their highest backlog since 2021. Analysts expect fee revenue growth to partially offset normalizing net interest income across money-center banks.',
+  'eli-lilly-fda-manufacturing-approval':
+    'The FDA cleared additional sterile fill-finish production lines for Eli Lilly’s metabolic and GLP-1 therapy portfolio, expanding domestic supply capacity by roughly 35%. Management indicated the new lines will alleviate distribution bottlenecks that previously capped new patient starts in the United States. Prescription volume for incretin therapies rose 41% year-over-year, reinforcing expectations for full-year gross margin expansion. Competing biopharma developers are accelerating oral obesity candidates to defend market share.',
+  'power-grid-data-center-energy':
+    'Regional US grid operators lifted 10-year electricity load growth forecasts by 2.4 percentage points annually, citing hyperscale AI data center interconnections across Virginia, Texas, and the Midwest. NextEra Energy and regulated utility peers outlined $18 billion in multi-year transmission and baseload generation upgrades to meet peak capacity targets. Meanwhile, Brent crude stabilized near $74 per barrel as OPEC producers maintained voluntary output discipline despite softer industrial fuel demand. Natural gas infrastructure developers pointed to rising gas-fired backup demand for continuous compute loads.',
+  'boeing-caterpillar-industrial-orders':
+    'Boeing and Caterpillar reported steadier commercial aerospace and heavy-equipment order backlogs as North American freight volumes stabilized after two quarters of destocking. Boeing confirmed monthly narrowbody delivery schedules remain on track alongside improving supplier fuselage quality metrics. Caterpillar highlighted resilient infrastructure and mining equipment demand, with dealer inventories normalizing near historical averages. Industrial margins held firm as steel and freight input costs eased from prior-year peaks.',
+};
+
+function getDemoArticleBodyForStory(story: NewsStory): string {
+  for (const src of story.sources) {
+    for (const [slug, body] of Object.entries(DEMO_ARTICLE_BODIES_BY_SLUG)) {
+      if (src.url.includes(slug)) {
+        return body;
+      }
+    }
+  }
+  const tickersText =
+    story.relatedTickers.length > 0
+      ? story.relatedTickers.join(' and ')
+      : 'sector bellwethers';
+  return `${story.summary} Analysts tracking ${tickersText} noted that recent operational updates reinforce near-term revenue visibility across the group. Institutional desks are monitoring margin execution and capital allocation discipline over the coming two quarters. Peer valuation multiples remain sensitive to incoming macro rate signals and sector demand trends.`;
+}
+
 /**
  * Zero-network deterministic news generator for offline usage, static hosting, and tests.
  */
@@ -275,18 +345,37 @@ export class DeterministicDemoNewsProvider implements NewsDataProvider {
   ): Promise<MarketNewsSnapshot> {
     const anchorSec = this.nowSecFn();
     const rawArticles = buildDemoMarketArticles(anchorSec);
-    const stories = buildScoredNewsStories(rawArticles, {
+    let stories = buildScoredNewsStories(rawArticles, {
       nowSec: anchorSec,
       isEstimated: true,
     });
-    const brief = buildMarketNewsBrief(stories, {
+
+    const prefetchTargets = selectPrefetchArticleClusters(stories, anchorSec);
+    if (prefetchTargets.length > 0) {
+      const extracts: BatchArticleExtractItem[] = prefetchTargets.map((target) => {
+        const matchingStory = stories.find((s) => s.id === target.clusterId);
+        const body = matchingStory ? getDemoArticleBodyForStory(matchingStory) : '';
+        return {
+          clusterId: target.clusterId,
+          extractedText: body,
+          extractedSentences: [],
+          sourceUsed: matchingStory?.primarySource ?? null,
+          accessStatus: 'full',
+        };
+      });
+      stories = attachPrefetchedExtracts(stories, extracts, {
+        isEstimated: true,
+      }).stories;
+    }
+
+    const briefsByTab = buildMarketNewsBriefsByTab(stories, {
       nowSec: anchorSec,
       isEstimated: true,
     });
 
     return MarketNewsSnapshotSchema.parse({
       stories,
-      brief,
+      briefsByTab,
       fetchedAt: anchorSec,
       isEstimated: true,
       providerId: this.id,
@@ -323,6 +412,51 @@ export class DeterministicDemoNewsProvider implements NewsDataProvider {
     });
   }
 
+  public async getTickerEarnings(
+    rawTicker: string,
+    _options?: NewsQueryOptions
+  ): Promise<TickerEarningsSnapshot> {
+    const ticker = TickerSymbolSchema.parse(rawTicker);
+    const anchorSec = this.nowSecFn();
+    const seed = hashTickerSeed(ticker);
+
+    const filingDaysAgo = 35 + (seed % 21); // 35..55 days prior
+    const filingDate = formatUtcSecToYmd(anchorSec - filingDaysAgo * 86_400);
+    const reportDate = formatUtcSecToYmd(
+      anchorSec - (filingDaysAgo + 18) * 86_400
+    );
+    const form = seed % 4 === 0 ? '10-K' : '10-Q';
+
+    const cikNum = DEMO_CIK_BY_TICKER[ticker] ?? 1_000_000 + (seed % 900_000);
+    const cik10 = String(cikNum).padStart(10, '0');
+    const seq = String(100 + (seed % 900)).padStart(3, '0');
+    const accessionNoHyphens = `${cik10}26000${seq}`;
+    const slug = ticker.toLowerCase().replace(/[^a-z0-9]/g, '') || 'corp';
+    const compactDate = filingDate.replace(/-/g, '');
+    const url = `https://www.sec.gov/Archives/edgar/data/${cikNum}/${accessionNoHyphens}/${slug}-${compactDate}.htm`;
+    const secSearchUrl = `https://www.sec.gov/edgar/browse/?CIK=${cik10}`;
+    const nextEarningsDate =
+      projectNextQuarterlyEarningsDate(filingDate, anchorSec) ??
+      formatUtcSecToYmd(anchorSec + (36 + (seed % 21)) * 86_400);
+
+    return TickerEarningsSnapshotSchema.parse({
+      ticker,
+      latestFiling: {
+        form,
+        filingDate,
+        reportDate,
+        url,
+      },
+      secSearchUrl,
+      nextEarningsDate,
+      nextEarningsTiming: 'unknown',
+      isNextEarningsEstimated: true,
+      fetchedAt: anchorSec,
+      isEstimated: true,
+      providerId: this.id,
+    });
+  }
+
   public async getLlmStatus(): Promise<LlmServerStatus> {
     return LlmServerStatusSchema.parse({
       serverLlmConfigured: false,
@@ -337,5 +471,40 @@ export class DeterministicDemoNewsProvider implements NewsDataProvider {
     _byokLlmConfig?: ByokLlmConfig | null
   ): Promise<LlmTickerBriefResponse | null> {
     return null;
+  }
+
+  public async getStorySummary(
+    story: NewsStory,
+    _options?: NewsQueryOptions
+  ): Promise<StorySummaryResult> {
+    const body = getDemoArticleBodyForStory(story);
+    const articleSummary = buildExtractiveArticleSummary({
+      title: story.title,
+      extractedText: body,
+      rssSummary: story.summary,
+      clusterSourceTitles: story.sources.map((s) => s.title),
+      relatedTickers: story.relatedTickers,
+    });
+    const whyItMatters = buildDeterministicMarketImpact({
+      title: story.title,
+      summary: story.summary,
+      extractedText: body,
+      catalyst: story.catalyst,
+      sectors: story.sectors,
+      relatedTickers: story.relatedTickers,
+      tone: story.tone,
+      placementScope: story.placementScope,
+    });
+
+    return StorySummaryResultSchema.parse({
+      storyId: story.id,
+      articleSummary,
+      whyItMatters,
+      accessStatus: 'full',
+      sourceUsed: story.primarySource,
+      curationMode: 'demo',
+      modelLabel: null,
+      fetchedAt: this.nowSecFn(),
+    });
   }
 }

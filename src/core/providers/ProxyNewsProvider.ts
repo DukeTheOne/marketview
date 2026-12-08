@@ -1,29 +1,41 @@
 import { z } from 'zod';
 import {
   applyLlmCurationPatches,
-  buildMarketNewsBrief,
+  attachPrefetchedExtracts,
+  buildMarketNewsBriefsByTab,
   buildScoredNewsStories,
+  selectLlmCurationCandidates,
+  selectPrefetchArticleClusters,
 } from '../analytics/newsScoring';
 import { TickerSymbolSchema } from '../schemas/market';
 import {
+  BatchArticleExtractItemSchema,
+  EarningsReleaseTimingSchema,
+  LatestSecEarningsFilingSchema,
   LlmMarketCurationResponseSchema,
   LlmServerStatusSchema,
   LlmTickerBriefResponseSchema,
   MarketNewsSnapshotSchema,
   RawNewsArticleSchema,
+  StorySummaryResultSchema,
+  TickerEarningsSnapshotSchema,
   TickerNewsSnapshotSchema,
   type ByokLlmConfig,
+  type EarningsReleaseTiming,
   type LlmServerStatus,
   type LlmTickerBriefResponse,
   type MarketNewsSnapshot,
   type NewsStory,
   type RawNewsArticle,
+  type StorySummaryResult,
+  type TickerEarningsSnapshot,
   type TickerNewsSnapshot,
 } from '../schemas/news';
 import type { NewsDataProvider, NewsQueryOptions } from './NewsDataProvider';
 
 export const NEWS_FEED_TIMEOUT_MS = 8_000;
 export const NEWS_LLM_TIMEOUT_MS = 12_000;
+export const ARTICLE_BATCH_TIMEOUT_MS = 5_000;
 
 export type ProxyFetchImpl = (
   url: string,
@@ -46,6 +58,51 @@ const ProxyFeedResponseSchema = z.object({
   articles: z.array(z.unknown()),
   fetchedAt: z.number().int().positive().optional(),
 });
+
+const ProxyArticlesBatchResponseSchema = z.object({
+  results: z.array(z.unknown()),
+  fetchedAt: z.number().int().positive().optional(),
+});
+
+const ProxyEarningsResponseSchema = z.object({
+  ticker: TickerSymbolSchema.optional(),
+  latestFiling: LatestSecEarningsFilingSchema.nullable().optional().default(null),
+  secSearchUrl: z
+    .string()
+    .url()
+    .optional()
+    .default('https://www.sec.gov/edgar/searchedgar/companysearch'),
+  nextEarningsDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .optional()
+    .default(null),
+  nextEarningsTiming: EarningsReleaseTimingSchema.optional().default('unknown'),
+  isNextEarningsEstimated: z.boolean().optional().default(true),
+  fetchedAt: z.number().int().positive().optional(),
+});
+
+const FinnhubEarningsCalendarSchema = z.object({
+  earningsCalendar: z
+    .array(
+      z.object({
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        hour: z.string().optional().default(''),
+        symbol: z.string().optional().default(''),
+      })
+    )
+    .optional()
+    .default([]),
+});
+
+function normalizeFinnhubEarningsHour(rawHour: string): EarningsReleaseTiming {
+  const normalized = rawHour.trim().toLowerCase();
+  if (normalized === 'bmo') return 'bmo';
+  if (normalized === 'amc') return 'amc';
+  if (normalized === 'dmh') return 'dmh';
+  return 'unknown';
+}
 
 const FinnhubNewsItemSchema = z.object({
   id: z.union([z.number(), z.string()]).optional(),
@@ -267,11 +324,45 @@ export class ProxyNewsProvider implements NewsDataProvider {
     const fetchedAt = feedPayload.fetchedAt ?? nowSec;
 
     let stories = buildScoredNewsStories([...baseArticles, ...finnhubArticles], {
-      nowSec,
+      nowSec: fetchedAt,
       isEstimated: false,
     });
-    let brief = buildMarketNewsBrief(stories, {
-      nowSec,
+
+    // Prefetch clean article bodies for up to 6 critical/lead 24h stories (non-fatal)
+    let extractedExcerptById = new Map<string, string>();
+    const prefetchTargets = selectPrefetchArticleClusters(stories, fetchedAt);
+    if (prefetchTargets.length > 0) {
+      try {
+        const { json: articlesJson } = await this.fetchJsonWithTimeout(
+          '/api/news/articles',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ clusters: prefetchTargets }),
+          },
+          ARTICLE_BATCH_TIMEOUT_MS
+        );
+        const parsedBatch = ProxyArticlesBatchResponseSchema.safeParse(articlesJson);
+        if (parsedBatch.success) {
+          const validExtracts = parsedBatch.data.results
+            .map((item) => BatchArticleExtractItemSchema.safeParse(item))
+            .filter((res) => res.success)
+            .map((res) => res.data);
+          if (validExtracts.length > 0) {
+            const attached = attachPrefetchedExtracts(stories, validExtracts, {
+              isEstimated: false,
+            });
+            stories = attached.stories;
+            extractedExcerptById = attached.extractedExcerptById;
+          }
+        }
+      } catch {
+        // Non-fatal: RSS + Stage-1/Stage-2 curation continue even if batch extraction fails
+      }
+    }
+
+    let briefsByTab = buildMarketNewsBriefsByTab(stories, {
+      nowSec: fetchedAt,
       isEstimated: false,
     });
     let curationNotice: string | null = null;
@@ -290,50 +381,46 @@ export class ProxyNewsProvider implements NewsDataProvider {
 
       if (shouldCurate) {
         try {
-          const candidates = stories.slice(0, 25).map((s) => ({
-            clusterId: s.id,
-            title: s.title,
-            summary: s.summary.slice(0, 240),
-            primarySource: s.primarySource,
-            sourceCount: s.sourceCount,
-            catalyst: s.catalyst,
-            sectors: s.sectors,
-            relatedTickers: s.relatedTickers,
-            importanceScore: s.importanceScore,
-            publishedAt: s.publishedAt,
-          }));
-
-          const { json } = await this.fetchJsonWithTimeout(
-            '/api/news/curate',
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...buildByokHeaders(options.byokLlmConfig),
-              },
-              body: JSON.stringify({
-                mode: 'market',
-                candidates,
-              }),
-            },
-            this.llmTimeoutMs
+          const { candidates, activeTabs24h } = selectLlmCurationCandidates(
+            stories,
+            fetchedAt,
+            { extractedExcerptById }
           );
 
-          const isUnconfigured =
-            typeof json === 'object' &&
-            json !== null &&
-            'configured' in json &&
-            (json as { configured?: unknown }).configured === false;
-
-          if (!isUnconfigured) {
-            const parsedCuration = LlmMarketCurationResponseSchema.parse(json);
-            const merged = applyLlmCurationPatches(
-              stories,
-              parsedCuration,
-              nowSec
+          if (candidates.length > 0) {
+            const { json } = await this.fetchJsonWithTimeout(
+              '/api/news/curate',
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...buildByokHeaders(options.byokLlmConfig),
+                },
+                body: JSON.stringify({
+                  mode: 'market',
+                  activeTabs24h,
+                  candidates,
+                }),
+              },
+              this.llmTimeoutMs
             );
-            stories = merged.stories;
-            brief = merged.brief;
+
+            const isUnconfigured =
+              typeof json === 'object' &&
+              json !== null &&
+              'configured' in json &&
+              (json as { configured?: unknown }).configured === false;
+
+            if (!isUnconfigured) {
+              const parsedCuration = LlmMarketCurationResponseSchema.parse(json);
+              const merged = applyLlmCurationPatches(
+                stories,
+                parsedCuration,
+                fetchedAt
+              );
+              stories = merged.stories;
+              briefsByTab = merged.briefsByTab;
+            }
           }
         } catch (err) {
           const message = err instanceof Error ? err.message : 'LLM unavailable';
@@ -344,7 +431,7 @@ export class ProxyNewsProvider implements NewsDataProvider {
 
     return MarketNewsSnapshotSchema.parse({
       stories,
-      brief,
+      briefsByTab,
       fetchedAt,
       isEstimated: false,
       providerId: this.id,
@@ -388,6 +475,102 @@ export class ProxyNewsProvider implements NewsDataProvider {
       ticker,
       stories,
       aiBrief: null,
+      fetchedAt,
+      isEstimated: false,
+      providerId: this.id,
+    });
+  }
+
+  private async fetchFinnhubNextEarnings(
+    ticker: string,
+    finnhubApiKey: string,
+    todayYmd: string,
+    plus150DaysYmd: string
+  ): Promise<{ date: string; timing: EarningsReleaseTiming } | null> {
+    const trimmedKey = finnhubApiKey.trim();
+    if (!trimmedKey) {
+      return null;
+    }
+
+    const url = `${this.finnhubBaseUrl}/calendar/earnings?from=${todayYmd}&to=${plus150DaysYmd}&symbol=${encodeURIComponent(ticker)}&token=${encodeURIComponent(trimmedKey)}`;
+    try {
+      const { json } = await this.fetchJsonWithTimeout(
+        url,
+        undefined,
+        this.timeoutMs
+      );
+      const parsed = FinnhubEarningsCalendarSchema.safeParse(json);
+      if (!parsed.success) {
+        return null;
+      }
+      const upcoming = parsed.data.earningsCalendar
+        .filter((row) => {
+          if (row.date < todayYmd) return false;
+          if (row.symbol && row.symbol.trim().toUpperCase() !== ticker) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => a.date.localeCompare(b.date));
+
+      const earliest = upcoming[0];
+      if (!earliest) {
+        return null;
+      }
+
+      return {
+        date: earliest.date,
+        timing: normalizeFinnhubEarningsHour(earliest.hour),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public async getTickerEarnings(
+    rawTicker: string,
+    options: NewsQueryOptions = {}
+  ): Promise<TickerEarningsSnapshot> {
+    const ticker = TickerSymbolSchema.parse(rawTicker);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const todayYmd = formatUtcDateYmd(nowSec);
+    const plus150DaysYmd = formatUtcDateYmd(nowSec + 150 * 86_400);
+
+    const secPromise = this.fetchJsonWithTimeout(
+      `/api/news/earnings?symbol=${encodeURIComponent(ticker)}`,
+      undefined,
+      this.timeoutMs
+    );
+    const finnhubPromise = options.finnhubApiKey?.trim()
+      ? this.fetchFinnhubNextEarnings(
+          ticker,
+          options.finnhubApiKey,
+          todayYmd,
+          plus150DaysYmd
+        )
+      : Promise.resolve(null);
+
+    const [secResult, finnhubNext] = await Promise.all([
+      secPromise,
+      finnhubPromise,
+    ]);
+
+    const secPayload = ProxyEarningsResponseSchema.parse(secResult.json);
+    const fetchedAt = secPayload.fetchedAt ?? nowSec;
+
+    return TickerEarningsSnapshotSchema.parse({
+      ticker,
+      latestFiling: secPayload.latestFiling,
+      secSearchUrl: secPayload.secSearchUrl,
+      nextEarningsDate: finnhubNext
+        ? finnhubNext.date
+        : secPayload.nextEarningsDate,
+      nextEarningsTiming: finnhubNext
+        ? finnhubNext.timing
+        : secPayload.nextEarningsTiming,
+      isNextEarningsEstimated: finnhubNext
+        ? false
+        : secPayload.isNextEarningsEstimated,
       fetchedAt,
       isEstimated: false,
       providerId: this.id,
@@ -445,5 +628,34 @@ export class ProxyNewsProvider implements NewsDataProvider {
     } catch {
       return null;
     }
+  }
+
+  public async getStorySummary(
+    story: NewsStory,
+    options: NewsQueryOptions = {}
+  ): Promise<StorySummaryResult> {
+    const { json } = await this.fetchJsonWithTimeout(
+      '/api/news/story-summary',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...buildByokHeaders(options.byokLlmConfig),
+        },
+        body: JSON.stringify({
+          storyId: story.id,
+          title: story.title,
+          primarySource: story.primarySource,
+          catalyst: story.catalyst,
+          sectors: story.sectors,
+          relatedTickers: story.relatedTickers,
+          sources: story.sources,
+          rssSummary: story.summary,
+        }),
+      },
+      this.llmTimeoutMs
+    );
+
+    return StorySummaryResultSchema.parse(json);
   }
 }

@@ -1,12 +1,16 @@
 import { TickerSymbolSchema } from '../schemas/market';
 import {
   MarketNewsSnapshotSchema,
+  StorySummaryResultSchema,
+  TickerEarningsSnapshotSchema,
   TickerNewsSnapshotSchema,
   type ByokLlmConfig,
   type LlmServerStatus,
   type LlmTickerBriefResponse,
   type MarketNewsSnapshot,
   type NewsStory,
+  type StorySummaryResult,
+  type TickerEarningsSnapshot,
   type TickerNewsSnapshot,
 } from '../schemas/news';
 import type { NewsDataProvider, NewsQueryOptions } from './NewsDataProvider';
@@ -16,6 +20,10 @@ export interface CachedNewsProviderOptions {
   marketTtlMs?: number;
   /** Per-ticker news cache TTL in milliseconds (default: 600_000 = 10 min) */
   tickerTtlMs?: number;
+  /** Per-ticker SEC earnings cache TTL in milliseconds (default: 3_600_000 = 1 hr) */
+  earningsTtlMs?: number;
+  /** On-demand story summary cache TTL in milliseconds (default: 1_800_000 = 30 min) */
+  storySummaryTtlMs?: number;
   now?: () => number;
 }
 
@@ -50,6 +58,8 @@ export class CachedNewsDataProvider implements NewsDataProvider {
   private readonly inner: NewsDataProvider;
   private readonly marketTtlMs: number;
   private readonly tickerTtlMs: number;
+  private readonly earningsTtlMs: number;
+  private readonly storySummaryTtlMs: number;
   private readonly now: () => number;
 
   private readonly marketCache = new Map<string, CacheEntry<MarketNewsSnapshot>>();
@@ -57,6 +67,12 @@ export class CachedNewsDataProvider implements NewsDataProvider {
 
   private readonly tickerCache = new Map<string, CacheEntry<TickerNewsSnapshot>>();
   private readonly inFlightTicker = new Map<string, Promise<TickerNewsSnapshot>>();
+
+  private readonly earningsCache = new Map<string, CacheEntry<TickerEarningsSnapshot>>();
+  private readonly inFlightEarnings = new Map<string, Promise<TickerEarningsSnapshot>>();
+
+  private readonly storySummaryCache = new Map<string, CacheEntry<StorySummaryResult>>();
+  private readonly inFlightStorySummary = new Map<string, Promise<StorySummaryResult>>();
 
   constructor(
     inner: NewsDataProvider,
@@ -66,6 +82,8 @@ export class CachedNewsDataProvider implements NewsDataProvider {
     this.id = `cached:${inner.id}`;
     this.marketTtlMs = options.marketTtlMs ?? 600_000;
     this.tickerTtlMs = options.tickerTtlMs ?? 600_000;
+    this.earningsTtlMs = options.earningsTtlMs ?? 3_600_000;
+    this.storySummaryTtlMs = options.storySummaryTtlMs ?? 1_800_000;
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -139,6 +157,43 @@ export class CachedNewsDataProvider implements NewsDataProvider {
     return promise;
   }
 
+  public async getTickerEarnings(
+    rawTicker: string,
+    options?: NewsQueryOptions
+  ): Promise<TickerEarningsSnapshot> {
+    const ticker = TickerSymbolSchema.parse(rawTicker);
+    const hasFinnhubKey = Boolean(options?.finnhubApiKey?.trim());
+    const key = `${ticker}|fh:${hasFinnhubKey ? 1 : 0}`;
+    const existing = this.earningsCache.get(key);
+    const currentTime = this.now();
+
+    if (existing && currentTime < existing.expiresAt) {
+      return existing.value;
+    }
+
+    const activePromise = this.inFlightEarnings.get(key);
+    if (activePromise) {
+      return activePromise;
+    }
+
+    const promise = this.inner
+      .getTickerEarnings(ticker, options)
+      .then((snapshot) => {
+        const validated = TickerEarningsSnapshotSchema.parse(snapshot);
+        this.earningsCache.set(key, {
+          value: validated,
+          expiresAt: this.now() + this.earningsTtlMs,
+        });
+        return validated;
+      })
+      .finally(() => {
+        this.inFlightEarnings.delete(key);
+      });
+
+    this.inFlightEarnings.set(key, promise);
+    return promise;
+  }
+
   public async getLlmStatus(): Promise<LlmServerStatus> {
     return this.inner.getLlmStatus();
   }
@@ -151,24 +206,71 @@ export class CachedNewsDataProvider implements NewsDataProvider {
     return this.inner.generateTickerAiBrief(rawTicker, stories, byokLlmConfig);
   }
 
-  public clearCache(scope?: 'market' | 'ticker' | string): void {
+  public async getStorySummary(
+    story: NewsStory,
+    options?: NewsQueryOptions
+  ): Promise<StorySummaryResult> {
+    const key = `${story.id}|${buildOptionsCacheKey(options)}`;
+    const existing = this.storySummaryCache.get(key);
+    const currentTime = this.now();
+
+    if (existing && currentTime < existing.expiresAt) {
+      return existing.value;
+    }
+
+    const activePromise = this.inFlightStorySummary.get(key);
+    if (activePromise) {
+      return activePromise;
+    }
+
+    const promise = this.inner
+      .getStorySummary(story, options)
+      .then((result) => {
+        const validated = StorySummaryResultSchema.parse(result);
+        this.storySummaryCache.set(key, {
+          value: validated,
+          expiresAt: this.now() + this.storySummaryTtlMs,
+        });
+        return validated;
+      })
+      .finally(() => {
+        this.inFlightStorySummary.delete(key);
+      });
+
+    this.inFlightStorySummary.set(key, promise);
+    return promise;
+  }
+
+  public clearCache(scope?: 'market' | 'ticker' | 'earnings' | string): void {
     if (!scope) {
       this.marketCache.clear();
       this.tickerCache.clear();
+      this.earningsCache.clear();
+      this.storySummaryCache.clear();
       return;
     }
     if (scope === 'market') {
       this.marketCache.clear();
+      this.storySummaryCache.clear();
       return;
     }
     if (scope === 'ticker') {
       this.tickerCache.clear();
       return;
     }
+    if (scope === 'earnings') {
+      this.earningsCache.clear();
+      return;
+    }
     const upper = scope.trim().toUpperCase();
     for (const key of this.tickerCache.keys()) {
       if (key.startsWith(`${upper}|`)) {
         this.tickerCache.delete(key);
+      }
+    }
+    for (const key of this.earningsCache.keys()) {
+      if (key.startsWith(`${upper}|`)) {
+        this.earningsCache.delete(key);
       }
     }
   }

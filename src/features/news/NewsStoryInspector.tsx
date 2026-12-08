@@ -2,9 +2,11 @@ import {
   Activity,
   ExternalLink,
   Newspaper,
+  RotateCw,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
+import { isNearDuplicateOfHeadline } from '../../core/analytics/newsScoring';
 import type {
   NewsCatalystType,
   NewsImpactTier,
@@ -16,6 +18,9 @@ import type {
 export interface NewsStoryInspectorProps {
   story: NewsStory | null;
   onSelectTicker: (ticker: string) => void;
+  isLoadingSummary?: boolean;
+  summaryError?: string | null;
+  onRetrySummary?: () => void;
 }
 
 const CATALYST_LABELS: Record<NewsCatalystType, string> = {
@@ -51,19 +56,32 @@ export function getSectorLabel(sector: NewsSector): string {
 
 export function getImpactBadgeClass(tier: NewsImpactTier): string {
   switch (tier) {
+    case 'critical':
+      return 'border-rose-500/50 bg-rose-500/20 text-rose-200 shadow-[0_0_8px_rgba(244,63,94,0.18)]';
     case 'high':
-      return 'border-rose-500/35 bg-rose-500/15 text-rose-300';
-    case 'medium':
-      return 'border-amber-500/30 bg-amber-500/10 text-amber-300';
-    case 'low':
+      return 'border-amber-500/40 bg-amber-500/15 text-amber-200';
+    case 'notable':
+      return 'border-sky-500/30 bg-sky-500/10 text-sky-300';
+    case 'routine':
       return 'border-slate-700 bg-slate-800/80 text-slate-400';
+    case 'noise':
+      return 'border-slate-800 bg-slate-900 text-slate-500';
   }
 }
 
 export function getImpactLabel(tier: NewsImpactTier): string {
-  if (tier === 'high') return 'High';
-  if (tier === 'medium') return 'Medium';
-  return 'Low';
+  switch (tier) {
+    case 'critical':
+      return 'Critical';
+    case 'high':
+      return 'High';
+    case 'notable':
+      return 'Notable';
+    case 'routine':
+      return 'Routine';
+    case 'noise':
+      return 'Noise';
+  }
 }
 
 export function getToneBadgeInfo(tone: NewsTone): {
@@ -117,6 +135,9 @@ export function formatNewsTimestamp(timestampSec: number): string {
 export function NewsStoryInspector({
   story,
   onSelectTicker,
+  isLoadingSummary = false,
+  summaryError = null,
+  onRetrySummary,
 }: NewsStoryInspectorProps) {
   if (!story) {
     return (
@@ -138,11 +159,12 @@ export function NewsStoryInspector({
     <section
       data-testid="news-story-inspector"
       aria-label="Selected news story inspector"
-      className="flex flex-1 min-h-0 flex-col overflow-y-auto rounded-xl border border-slate-800/80 bg-slate-900/40 p-4 space-y-4"
+      className="flex flex-col rounded-xl border border-slate-800/80 bg-slate-900/40 p-4 sm:p-5 space-y-4"
     >
       {/* Top Badges */}
       <div className="flex flex-wrap items-center gap-1.5">
         <span
+          title={`Why ${getImpactLabel(story.impactTier)}: ${story.signalTrace}`}
           className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${getImpactBadgeClass(
             story.impactTier
           )}`}
@@ -198,30 +220,101 @@ export function NewsStoryInspector({
         </div>
       </div>
 
-      {/* Why It Matters */}
+      {/* Market Impact */}
       <div
         data-testid="inspector-why-it-matters"
         className="rounded-lg border border-sky-500/25 bg-sky-500/10 p-3"
       >
         <div className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
-          Why It Matters
+          Market Impact
         </div>
         <p className="mt-1 text-xs leading-relaxed text-slate-100">
           {story.whyItMatters}
         </p>
       </div>
 
-      {/* Story Summary */}
-      {story.summary && (
-        <div className="space-y-1">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            Story Snippet
+      {/* Article Summary (3-5 sentence full-article prose) */}
+      <div
+        data-testid="inspector-article-summary"
+        className="space-y-2 rounded-lg border border-slate-800/80 bg-slate-950/40 p-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Article Summary
+            </span>
+            {story.summarySource && (
+              <span
+                data-testid="inspector-summary-source"
+                className="rounded border border-slate-700/80 bg-slate-800/80 px-1.5 py-0.2 font-mono text-[10px] text-slate-300"
+              >
+                via {story.summarySource}
+              </span>
+            )}
+            {story.summaryAccessStatus === 'paywalled_fallback' && (
+              <span
+                data-testid="inspector-summary-paywall-badge"
+                className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-amber-300"
+              >
+                Preview only (paywalled)
+              </span>
+            )}
+            {story.summaryAccessStatus === 'partial' && (
+              <span className="rounded border border-slate-700 bg-slate-800/60 px-1.5 py-0.2 font-mono text-[10px] text-slate-400">
+                Partial excerpt
+              </span>
+            )}
           </div>
-          <p className="text-xs leading-relaxed text-slate-300">
-            {story.summary}
-          </p>
         </div>
-      )}
+
+        {isLoadingSummary && !story.articleSummary ? (
+          <div data-testid="inspector-summary-loading" className="space-y-2 py-0.5">
+            <div className="space-y-1.5 animate-pulse">
+              <div className="h-2.5 w-full rounded bg-slate-800" />
+              <div className="h-2.5 w-11/12 rounded bg-slate-800" />
+              <div className="h-2.5 w-10/12 rounded bg-slate-800" />
+              <div className="h-2.5 w-3/4 rounded bg-slate-800" />
+            </div>
+            <p className="font-mono text-[10px] text-slate-400">
+              Reading full article and generating summary...
+            </p>
+          </div>
+        ) : story.articleSummary ? (
+          <p
+            data-testid="inspector-article-summary-text"
+            className="text-xs leading-relaxed text-slate-200"
+          >
+            {story.articleSummary}
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {story.summary &&
+              !isNearDuplicateOfHeadline(story.summary, story.title) && (
+                <p className="text-xs leading-relaxed text-slate-300">
+                  {story.summary}
+                </p>
+              )}
+            {summaryError && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
+                <span className="truncate">
+                  Unable to load full article summary ({summaryError}).
+                </span>
+                {onRetrySummary && (
+                  <button
+                    type="button"
+                    data-testid="inspector-summary-retry-btn"
+                    onClick={onRetrySummary}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-rose-400/40 bg-rose-500/20 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-100 transition hover:bg-rose-500/30"
+                  >
+                    <RotateCw className="h-2.5 w-2.5" />
+                    <span>Retry summary</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Deterministic Signal Trace */}
       <div

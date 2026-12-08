@@ -7,6 +7,7 @@ import {
   type TickerQuote,
 } from '../../core/schemas/market';
 import type { NewsStore } from '../../core/stores/newsStore';
+import { StockEarningsStrip } from '../news/StockEarningsStrip';
 import { StockNewsSection } from '../news/StockNewsSection';
 
 export interface DailySessionSplitViewProps {
@@ -629,14 +630,23 @@ export function StockDetailSplitPanel({
         )}
       </section>
 
-      {/* 2. Bottom Half: Live Stock Catalysts & News when newsStore is wired, else reserved placeholder */}
+      {/* 2. Bottom Half: Live Stock SEC Earnings Strip & News when newsStore is wired, else reserved placeholder */}
       {newsStore ? (
-        <StockNewsSection
-          ticker={report.ticker}
-          newsStore={newsStore}
-          finnhubApiKey={finnhubApiKey}
-          onSelectTicker={onSelectTicker}
-        />
+        <>
+          {report.instrumentType === 'stock' && (
+            <StockEarningsStrip
+              ticker={report.ticker}
+              newsStore={newsStore}
+              finnhubApiKey={finnhubApiKey}
+            />
+          )}
+          <StockNewsSection
+            ticker={report.ticker}
+            newsStore={newsStore}
+            finnhubApiKey={finnhubApiKey}
+            onSelectTicker={onSelectTicker}
+          />
+        </>
       ) : minimalistMode ? (
         <section
           data-testid="split-panel-lower-reserved"

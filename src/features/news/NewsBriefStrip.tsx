@@ -1,20 +1,20 @@
 import { AlertTriangle, Settings2, Sparkles } from 'lucide-react';
 import type {
-  MarketNewsBrief,
+  CategoryNewsBrief,
+  NewsBriefTone,
   NewsCurationMode,
 } from '../../core/schemas/news';
 
 export interface NewsBriefStripProps {
-  brief: MarketNewsBrief | null;
+  brief: CategoryNewsBrief | null;
+  tabLabel: string;
   isEstimated: boolean;
   curationNotice?: string | null;
   hasByokEnabled?: boolean;
   onOpenAiSettings?: () => void;
 }
 
-function getOverallToneBadgeClass(
-  tone: MarketNewsBrief['overallTone']
-): string {
+function getOverallToneBadgeClass(tone: NewsBriefTone): string {
   switch (tone) {
     case 'Risk-On':
       return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
@@ -24,6 +24,8 @@ function getOverallToneBadgeClass(
       return 'border-rose-500/30 bg-rose-500/10 text-rose-300';
     case 'Mixed':
       return 'border-sky-500/30 bg-sky-500/10 text-sky-300';
+    case 'Quiet':
+      return 'border-slate-700/80 bg-slate-800/70 text-slate-400';
   }
 }
 
@@ -61,6 +63,7 @@ function getCurationBadgeInfo(
 
 export function NewsBriefStrip({
   brief,
+  tabLabel,
   isEstimated,
   curationNotice = null,
   hasByokEnabled = false,
@@ -71,17 +74,24 @@ export function NewsBriefStrip({
   }
 
   const curationBadge = getCurationBadgeInfo(brief.curationMode, isEstimated);
+  const countLabel =
+    brief.storyCount24h === 0
+      ? '0 stories · 24h'
+      : `${brief.storyCount24h} ${brief.storyCount24h === 1 ? 'story' : 'stories'} · 24h`;
 
   return (
     <section
       data-testid="news-brief-strip"
-      aria-label="Market news brief"
+      aria-label="Category daily news brief"
       className="rounded-xl border border-slate-800/80 bg-slate-900/55 px-3.5 py-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
-            Market Brief
+          <span
+            data-testid="news-brief-heading"
+            className="text-[11px] font-bold uppercase tracking-wider text-slate-300"
+          >
+            {tabLabel} · Today&apos;s Brief
           </span>
           <span
             data-testid="news-overall-tone-badge"
@@ -107,6 +117,12 @@ export function NewsBriefStrip({
         </div>
 
         <div className="flex items-center gap-2">
+          <span
+            data-testid="news-brief-count"
+            className="rounded border border-slate-800 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-400"
+          >
+            {countLabel}
+          </span>
           {curationNotice && (
             <span
               data-testid="news-curation-notice"
@@ -135,17 +151,42 @@ export function NewsBriefStrip({
         </div>
       </div>
 
-      <ul className="mt-2 grid grid-cols-1 gap-1.5 md:grid-cols-3">
-        {brief.bullets.slice(0, 3).map((bullet, idx) => (
-          <li
-            key={idx}
-            className="flex items-start gap-2 rounded-lg border border-slate-800/70 bg-slate-950/50 px-2.5 py-1.5 text-xs leading-snug text-slate-200"
-          >
-            <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
-            <span>{bullet}</span>
-          </li>
-        ))}
-      </ul>
+      {brief.isQuiet || brief.keyPoints.length === 0 ? (
+        <p
+          data-testid="news-brief-summary"
+          className="mt-2 text-xs italic leading-relaxed text-slate-400"
+        >
+          {brief.summary}
+        </p>
+      ) : (
+        <div className="mt-2 space-y-2">
+          <ul data-testid="news-brief-keypoints" className="space-y-1.5">
+            {brief.keyPoints.map((point, idx) => (
+              <li
+                key={idx}
+                className="flex items-start gap-2 text-xs leading-relaxed text-slate-200"
+              >
+                <span
+                  aria-hidden="true"
+                  className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400/80"
+                />
+                <span>{point}</span>
+              </li>
+            ))}
+          </ul>
+          {brief.marketImpact && (
+            <div
+              data-testid="news-brief-market-impact"
+              className="rounded-lg border border-sky-500/20 bg-sky-500/5 px-2.5 py-1.5 text-xs leading-relaxed text-slate-100"
+            >
+              <span className="mr-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                Market Impact
+              </span>
+              <span>{brief.marketImpact}</span>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

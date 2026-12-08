@@ -213,9 +213,9 @@ export function WatchlistSidebar({
   }
 
   return (
-    <aside className="flex h-full w-80 shrink-0 flex-col border-r border-slate-800 bg-slate-900/70">
+    <aside className="flex h-full w-56 shrink-0 flex-col border-r border-slate-800 bg-slate-900/70">
       {/* Watchlist Selector Header */}
-      <div className="border-b border-slate-800 p-3">
+      <div className="border-b border-slate-800 p-2.5">
         <div className={`${watchlists.length > 1 ? 'mb-2' : ''} flex items-center justify-between`}>
           <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
             <ListFilter className="h-3.5 w-3.5 text-emerald-400" />
@@ -327,7 +327,7 @@ export function WatchlistSidebar({
       <form
         ref={searchFormRef}
         onSubmit={handleAddTickerSubmit}
-        className="relative border-b border-slate-800 p-3"
+        className="relative border-b border-slate-800 p-2.5"
       >
         <div className="flex gap-1.5">
           <input
@@ -368,14 +368,15 @@ export function WatchlistSidebar({
               }
             }}
             placeholder="Add ticker (e.g. NVDA, NFLX)..."
-            className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:font-sans placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+            className="min-w-0 flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 font-mono text-xs text-slate-100 placeholder:font-sans placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
           />
           <button
             type="submit"
-            className="flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-400 ring-1 ring-emerald-500/30 transition hover:bg-emerald-500 hover:text-slate-950"
+            aria-label="Add ticker"
+            title="Add ticker"
+            className="flex shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 px-2 py-1.5 text-emerald-400 ring-1 ring-emerald-500/30 transition hover:bg-emerald-500 hover:text-slate-950"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>Add</span>
           </button>
         </div>
 
@@ -383,7 +384,7 @@ export function WatchlistSidebar({
         {showAutocompleteDropdown && (
           <div
             data-testid="ticker-search-dropdown"
-            className="absolute left-3 right-3 top-full z-30 mt-1 max-h-60 overflow-y-auto rounded-lg border border-slate-700 bg-slate-900 shadow-xl"
+            className="absolute left-2.5 top-full z-30 mt-1 max-h-60 w-64 sm:w-72 overflow-y-auto rounded-lg border border-slate-700 bg-slate-900 shadow-xl"
           >
             {effectiveSearchResults.map((item, idx) => {
               const isAlreadyInWatchlist =
@@ -446,13 +447,13 @@ export function WatchlistSidebar({
             <div
               key={ticker}
               onClick={() => onSelectTicker(ticker)}
-              className={`group flex cursor-pointer items-center justify-between px-3.5 py-2.5 transition ${
+              className={`group flex cursor-pointer items-center justify-between gap-1.5 px-2.5 py-2 transition ${
                 isSelected
                   ? 'bg-emerald-500/10 border-l-2 border-l-emerald-400'
                   : 'hover:bg-slate-800/50'
               }`}
             >
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-sm font-bold text-slate-100">
                     {ticker}
