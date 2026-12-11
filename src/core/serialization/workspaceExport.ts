@@ -220,11 +220,12 @@ export function mergeWorkspaceSnapshots(
     }
   }
 
-  // 2. Helper to merge entity arrays by ID (newer timestamp wins)
+  // 2. Helper to merge entity arrays by ID (newer timestamp wins; strict > preserves same-second local edits)
   function mergeCollections<T extends { id: string }>(
     localItems: T[],
     remoteItems: T[],
-    getTimestamp: (item: T) => number
+    getTimestamp: (item: T) => number,
+    shouldRemoteWinOnTie?: (localItem: T, remoteItem: T) => boolean
   ): T[] {
     const map = new Map<string, T>();
     for (const item of localItems) {
@@ -237,7 +238,10 @@ export function mergeWorkspaceSnapshots(
       } else {
         const localTs = getTimestamp(localItem);
         const remoteTs = getTimestamp(remoteItem);
-        if (remoteTs >= localTs) {
+        if (
+          remoteTs > localTs ||
+          (remoteTs === localTs && shouldRemoteWinOnTie?.(localItem, remoteItem))
+        ) {
           map.set(remoteItem.id, remoteItem);
         }
       }
@@ -263,10 +267,18 @@ export function mergeWorkspaceSnapshots(
     (t) => t.updatedAt ?? t.entryTimestamp ?? 0
   );
 
+  const ALERT_STATUS_RANK: Record<PriceAlert['status'], number> = {
+    ACTIVE: 0,
+    TRIGGERED: 1,
+    DISMISSED: 2,
+  };
+
   const mergedAlerts = mergeCollections(
     local.alerts,
     remote.alerts,
-    (al) => al.createdAt ?? 0
+    (al) => Math.max(al.createdAt ?? 0, al.triggeredAt ?? 0),
+    (localAlert, remoteAlert) =>
+      ALERT_STATUS_RANK[remoteAlert.status] > ALERT_STATUS_RANK[localAlert.status]
   );
 
   // 3. Merge preferences: newer exportedAt wins, but preserve non-empty API keys and protect remote keys from being wiped by fresh client defaults
@@ -425,6 +437,7 @@ export function computeWorkspaceContentHash(snapshot: WorkspaceBackup): string {
         takeProfitPrice: t.takeProfitPrice,
         setupTags: t.setupTags,
         notesMarkdown: t.notesMarkdown,
+        linkedAnnotationId: t.linkedAnnotationId,
         createdAt: t.createdAt,
         updatedAt: t.updatedAt,
       }))

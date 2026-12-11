@@ -12,7 +12,7 @@ export interface WatchlistState {
   selectWatchlist: (id: string) => void;
   createWatchlist: (name: string, initialTickers?: string[]) => Promise<Watchlist>;
   renameWatchlist: (id: string, newName: string) => Promise<void>;
-  deleteWatchlist: (id: string) => Promise<void>;
+  deleteWatchlist: (id: string) => Promise<boolean>;
   addTicker: (watchlistId: string, ticker: string) => Promise<void>;
   removeTicker: (watchlistId: string, ticker: string) => Promise<void>;
 }
@@ -118,11 +118,15 @@ export function createWatchlistStore(
       await repository.saveWatchlists(next);
     },
 
-    deleteWatchlist: async (id: string) => {
+    deleteWatchlist: async (id: string): Promise<boolean> => {
       const current = get().watchlists;
       if (current.length <= 1) {
         // Keep at least one watchlist active
-        return;
+        return false;
+      }
+      const exists = current.some((w) => w.id === id);
+      if (!exists) {
+        return false;
       }
       const next = current.filter((w) => w.id !== id);
       const nextActiveId =
@@ -132,6 +136,7 @@ export function createWatchlistStore(
         activeWatchlistId: nextActiveId,
       });
       await repository.saveWatchlists(next);
+      return true;
     },
 
     addTicker: async (watchlistId: string, rawTicker: string) => {

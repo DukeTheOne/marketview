@@ -18,6 +18,7 @@ export interface DailySessionSplitViewProps {
   quotesByTicker?: Record<string, TickerQuote>;
   isLoading?: boolean;
   showSplitPanel?: boolean;
+  minimalistMode?: boolean;
   onToggleSplitPanel?: () => void;
   onBackToHistoricalChart?: () => void;
   newsStore?: NewsStore;
@@ -703,6 +704,7 @@ export function DailySessionSplitView({
   quotesByTicker,
   isLoading = false,
   showSplitPanel = true,
+  minimalistMode = false,
   onToggleSplitPanel,
   onBackToHistoricalChart,
   newsStore,
@@ -853,32 +855,42 @@ export function DailySessionSplitView({
           showSplitPanel ? 'w-full lg:w-1/2 lg:border-r' : 'w-full flex-1'
         } border-slate-800/80 bg-slate-950 p-4 overflow-hidden`}
       >
-        {/* Top Session Header: Date, 1D Badge & Return Action (No redundant 6-column metrics strip) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/60 pb-3">
-          <div className="flex items-center gap-2.5">
-            <span className="font-mono text-lg font-bold tracking-wider text-slate-100">
-              {ticker}
-            </span>
-            <span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-emerald-400">
-              Latest Trading Day (1D)
-            </span>
-            <span className="font-mono text-xs text-slate-400">
-              {formatDateUtc(session.sessionDateTimestamp)}
-            </span>
+        {/* Top Session Header: Quiet single-line caption in minimalistMode, full bar otherwise */}
+        {minimalistMode ? (
+          <div
+            data-testid="daily-1d-session-caption"
+            className="flex items-center justify-between pb-1.5 font-mono text-[11px] text-slate-500"
+          >
+            <span>1D Session · {formatDateUtc(session.sessionDateTimestamp)}</span>
+            <span>Prev Close ${session.previousClose.toFixed(2)}</span>
           </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/60 pb-3">
+            <div className="flex items-center gap-2.5">
+              <span className="font-mono text-lg font-bold tracking-wider text-slate-100">
+                {ticker}
+              </span>
+              <span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-emerald-400">
+                Latest Trading Day (1D)
+              </span>
+              <span className="font-mono text-xs text-slate-400">
+                {formatDateUtc(session.sessionDateTimestamp)}
+              </span>
+            </div>
 
-          {onBackToHistoricalChart && (
-            <button
-              type="button"
-              data-testid="daily-1d-back-btn"
-              onClick={onBackToHistoricalChart}
-              title="Return to full historical candlestick chart"
-              className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900/90 px-2.5 py-1 font-mono text-xs font-medium text-slate-300 transition-colors hover:border-slate-600 hover:bg-slate-800 hover:text-white"
-            >
-              <span>← Historical Chart</span>
-            </button>
-          )}
-        </div>
+            {onBackToHistoricalChart && (
+              <button
+                type="button"
+                data-testid="daily-1d-back-btn"
+                onClick={onBackToHistoricalChart}
+                title="Return to full historical candlestick chart"
+                className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900/90 px-2.5 py-1 font-mono text-xs font-medium text-slate-300 transition-colors hover:border-slate-600 hover:bg-slate-800 hover:text-white"
+              >
+                <span>← Historical Chart</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Intraday Price Curve for the Latest Trading Session */}
         <div
@@ -1065,6 +1077,7 @@ export function DailySessionSplitView({
           intradayCandles={intradayCandles}
           quote={quote}
           quotesByTicker={quotesByTicker}
+          minimalistMode={minimalistMode}
           onClose={onToggleSplitPanel}
           newsStore={newsStore}
           finnhubApiKey={finnhubApiKey}

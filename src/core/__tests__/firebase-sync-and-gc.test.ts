@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import {
   computeWorkspaceContentHash,
   garbageCollectWorkspace,
   mergeWorkspaceSnapshots,
+  serializeWorkspaceBackup,
   WORKSPACE_QUOTAS,
   type WorkspaceBackup,
 } from '../serialization/workspaceExport';
@@ -11,6 +14,13 @@ import type { ChartAnnotation } from '../schemas/annotation';
 import type { Watchlist } from '../schemas/watchlist';
 import type { TradeEntry } from '../schemas/trade';
 import type { PriceAlert } from '../schemas/alert';
+import { InMemoryStorageRepository } from '../repositories/InMemoryStorageRepository';
+import { DeterministicDemoProvider } from '../providers/DeterministicDemoProvider';
+import { createMarketStore } from '../stores/marketStore';
+import { createWatchlistStore } from '../stores/watchlistStore';
+import { createAnnotationStore } from '../stores/annotationStore';
+import { createPreferencesStore } from '../stores/preferencesStore';
+import { useCloudSync, type UseCloudSyncResult } from '../../features/workspace/useCloudSync';
 
 describe('Milestone 12: Anti-Bombing Quotas, Garbage Collection & Multi-Device Sync', () => {
   const baseTimestamp = 1711900000; // Reference unix seconds
@@ -864,6 +874,477 @@ describe('Milestone 12: Anti-Bombing Quotas, Garbage Collection & Multi-Device S
       expect(computeWorkspaceContentHash(snap1)).toBe(
         computeWorkspaceContentHash(snap2)
       );
+    });
+
+    it('changes computeWorkspaceContentHash when TradeEntry.linkedAnnotationId is mutated', () => {
+      const baseTrade = mockTrade('tr-link-1');
+      const snapWithoutLink: WorkspaceBackup = {
+        version: 1,
+        exportedAt: 1711900000,
+        watchlists: [mockWatchlist('wl-1')],
+        annotations: [mockAnnotation('ann-1')],
+        trades: [baseTrade],
+        alerts: [],
+        deletedIds: {},
+      };
+
+      const snapWithLink: WorkspaceBackup = {
+        ...snapWithoutLink,
+        trades: [
+          {
+            ...baseTrade,
+            linkedAnnotationId: 'ann-1',
+          },
+        ],
+      };
+
+      const snapWithDifferentLink: WorkspaceBackup = {
+        ...snapWithoutLink,
+        trades: [
+          {
+            ...baseTrade,
+            linkedAnnotationId: 'ann-2',
+          },
+        ],
+      };
+
+      const hashNone = computeWorkspaceContentHash(snapWithoutLink);
+      const hashOne = computeWorkspaceContentHash(snapWithLink);
+      const hashTwo = computeWorkspaceContentHash(snapWithDifferentLink);
+
+      expect(hashNone).not.toBe(hashOne);
+      expect(hashOne).not.toBe(hashTwo);
+    });
+  });
+
+  describe('AUD-008: Strict Tie-Breaking, Alert Status Progression & useCloudSync Trade/Alert Preservation', () => {
+    it('preserves local TRIGGERED and DISMISSED alerts when remote has ACTIVE alerts with identical createdAt', () => {
+      const nowSec = baseTimestamp;
+      const local: WorkspaceBackup = {
+        version: 1,
+        exportedAt: nowSec,
+        watchlists: [],
+        annotations: [],
+        trades: [],
+        alerts: [
+          {
+            id: 'alert-triggered-local',
+            ticker: 'AAPL',
+            targetPrice: 190,
+            condition: 'CROSSING_UP',
+            status: 'TRIGGERED',
+            note: 'Hit target',
+            createdAt: nowSec - 100,
+          },
+          {
+            id: 'alert-dismissed-local',
+            ticker: 'NVDA',
+            targetPrice: 130,
+            condition: 'CROSSING_DOWN',
+            status: 'DISMISSED',
+            note: 'Cancelled',
+            createdAt: nowSec - 100,
+          },
+          {
+            id: 'alert-active-local',
+            ticker: 'MSFT',
+            targetPrice: 420,
+            condition: 'CROSSING_UP',
+            status: 'ACTIVE',
+            note: 'Watch',
+            createdAt: nowSec - 100,
+          },
+        ],
+        deletedIds: {},
+      };
+
+      const remote: WorkspaceBackup = {
+        version: 1,
+        exportedAt: nowSec,
+        watchlists: [],
+        annotations: [],
+        trades: [],
+        alerts: [
+          {
+            id: 'alert-triggered-local',
+            ticker: 'AAPL',
+            targetPrice: 190,
+            condition: 'CROSSING_UP',
+            status: 'ACTIVE',
+            note: 'Hit target',
+            createdAt: nowSec - 100,
+          },
+          {
+            id: 'alert-dismissed-local',
+            ticker: 'NVDA',
+            targetPrice: 130,
+            condition: 'CROSSING_DOWN',
+            status: 'ACTIVE',
+            note: 'Cancelled',
+            createdAt: nowSec - 100,
+          },
+          {
+            id: 'alert-active-local',
+            ticker: 'MSFT',
+            targetPrice: 420,
+            condition: 'CROSSING_UP',
+            status: 'TRIGGERED',
+            note: 'Watch',
+            createdAt: nowSec - 100,
+            triggeredAt: nowSec - 50,
+          },
+        ],
+        deletedIds: {},
+      };
+
+      const merged = mergeWorkspaceSnapshots(local, remote, nowSec);
+      const byId = new Map(merged.alerts.map((a) => [a.id, a]));
+
+      expect(byId.get('alert-triggered-local')?.status).toBe('TRIGGERED');
+      expect(byId.get('alert-dismissed-local')?.status).toBe('DISMISSED');
+      expect(byId.get('alert-active-local')?.status).toBe('TRIGGERED');
+      expect(byId.get('alert-active-local')?.triggeredAt).toBe(nowSec - 50);
+    });
+
+    it('preserves same-second local edits in mergeCollections via strict > timestamp comparison', () => {
+      const nowSec = baseTimestamp;
+      const local: WorkspaceBackup = {
+        version: 1,
+        exportedAt: nowSec,
+        watchlists: [mockWatchlist('wl-tie', 'Local Edited Same Second', nowSec)],
+        annotations: [],
+        trades: [],
+        alerts: [],
+        deletedIds: {},
+      };
+      const remote: WorkspaceBackup = {
+        version: 1,
+        exportedAt: nowSec,
+        watchlists: [mockWatchlist('wl-tie', 'Remote Stale Same Second', nowSec)],
+        annotations: [],
+        trades: [],
+        alerts: [],
+        deletedIds: {},
+      };
+
+      const merged = mergeWorkspaceSnapshots(local, remote, nowSec);
+      expect(merged.watchlists[0]?.name).toBe('Local Edited Same Second');
+    });
+
+    function createHookDom() {
+      (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+      const prevWindow = (globalThis as any).window;
+      const prevDocument = (globalThis as any).document;
+
+      const createMockEl = (tag = 'div') => {
+        const el: any = {
+          tagName: tag.toUpperCase(),
+          nodeType: 1,
+          style: {},
+          attributes: {} as Record<string, string>,
+          children: [] as any[],
+          ownerDocument: null as any,
+          parentNode: null as any,
+          setAttribute: (k: string, v: string) => {
+            el.attributes[k] = v;
+          },
+          removeAttribute: (k: string) => {
+            delete el.attributes[k];
+          },
+          appendChild: (c: any) => {
+            el.children.push(c);
+            c.parentNode = el;
+            return c;
+          },
+          removeChild: (c: any) => {
+            const idx = el.children.indexOf(c);
+            if (idx !== -1) el.children.splice(idx, 1);
+            c.parentNode = null;
+            return c;
+          },
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          click: vi.fn(),
+        };
+        return el;
+      };
+
+      const mockWindow: any = {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        HTMLIFrameElement: class {},
+      };
+      const mockDocument: any = {
+        nodeType: 9,
+        visibilityState: 'visible',
+        activeElement: null,
+        body: createMockEl('body'),
+        createElement: (tag: string) => {
+          const el = createMockEl(tag);
+          el.ownerDocument = mockDocument;
+          return el;
+        },
+        createTextNode: (text: string) => ({ nodeType: 3, nodeValue: text }),
+        createComment: () => ({ nodeType: 8 }),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        defaultView: mockWindow,
+      };
+      mockWindow.document = mockDocument;
+      (globalThis as any).window = mockWindow;
+      (globalThis as any).document = mockDocument;
+
+      return {
+        restore: () => {
+          (globalThis as any).window = prevWindow;
+          (globalThis as any).document = prevDocument;
+        },
+      };
+    }
+
+    it('hydrates trades/alerts on isHydrated without false dirty flag, preserves them in sync/export/import, and refreshes expired tokens on vault delete', async () => {
+      const dom = createHookDom();
+      const container = (globalThis as any).document.createElement('div');
+      const root = createRoot(container);
+
+      const repo = new InMemoryStorageRepository();
+      const initialTrade = mockTrade('tr-boot-1');
+      const initialAlert = mockAlert('al-boot-1');
+      await repo.saveTrades([initialTrade]);
+      await repo.saveAlerts([initialAlert]);
+
+      const demoProvider = new DeterministicDemoProvider();
+      const altProvider = new DeterministicDemoProvider();
+      const createProviderSpy = vi.fn(() => altProvider);
+
+      const marketStore = createMarketStore(demoProvider);
+      const setProviderSpy = vi.spyOn(marketStore.getState(), 'setProvider');
+      const watchlistStore = createWatchlistStore(repo);
+      const annotationStore = createAnnotationStore(repo);
+      const preferencesStore = createPreferencesStore(repo, {
+        providerMode: 'demo',
+        finnhubApiKey: '',
+        firebaseApiKey: 'test-firebase-key',
+        firebaseProjectId: 'test-firebase-project',
+      });
+      await Promise.all([
+        watchlistStore.getState().hydrate(),
+        annotationStore.getState().hydrate(),
+        preferencesStore.getState().hydrate(),
+      ]);
+
+      let syncApi: UseCloudSyncResult | null = null;
+      function HookHarness({ hydrated }: { hydrated: boolean }) {
+        syncApi = useCloudSync({
+          repo,
+          marketStore,
+          watchlistStore,
+          annotationStore,
+          preferencesStore,
+          isHydrated: hydrated,
+          createProvider: createProviderSpy,
+          onProviderAdopted: vi.fn(),
+        });
+        return null;
+      }
+
+      try {
+        await act(async () => {
+          root.render(createElement(HookHarness, { hydrated: false }));
+        });
+
+        // Simulate App.tsx setting lastSyncedHash before flipping isHydrated -> true
+        const prefs = preferencesStore.getState().preferences;
+        syncApi!.setLastSyncedHash(
+          computeWorkspaceContentHash({
+            version: 1,
+            exportedAt: 1,
+            watchlists: watchlistStore.getState().watchlists,
+            annotations: annotationStore.getState().annotations,
+            trades: [],
+            alerts: [],
+            deletedIds: prefs.deletedIds ?? {},
+            preferences: prefs,
+          })
+        );
+
+        await act(async () => {
+          root.render(createElement(HookHarness, { hydrated: true }));
+          await new Promise((r) => setTimeout(r, 20));
+        });
+
+        expect(syncApi!.entityCounts.trades).toBe(1);
+        expect(syncApi!.entityCounts.alerts).toBe(1);
+        expect(syncApi!.getWorkspaceBytes()).toBeGreaterThan(0);
+        expect(syncApi!.isDirty).toBe(false);
+
+        // Export JSON should asynchronously include trades & alerts
+        let exportedBlobText = '';
+        const origBlob = globalThis.Blob;
+        const origCreateObjUrl = globalThis.URL.createObjectURL;
+        const origRevokeObjUrl = globalThis.URL.revokeObjectURL;
+        vi.spyOn(globalThis, 'Blob').mockImplementation((parts: any) => {
+          exportedBlobText = String(parts?.[0] ?? '');
+          return { size: exportedBlobText.length } as unknown as Blob;
+        });
+        globalThis.URL.createObjectURL = vi.fn(() => 'blob:mock-export');
+        globalThis.URL.revokeObjectURL = vi.fn();
+
+        await act(async () => {
+          await syncApi!.handleExportLocalJson();
+        });
+        const exportedJson = JSON.parse(exportedBlobText);
+        expect(exportedJson.trades).toHaveLength(1);
+        expect(exportedJson.trades[0].id).toBe('tr-boot-1');
+        expect(exportedJson.alerts).toHaveLength(1);
+        expect(exportedJson.alerts[0].id).toBe('al-boot-1');
+
+        globalThis.Blob = origBlob;
+        globalThis.URL.createObjectURL = origCreateObjUrl;
+        globalThis.URL.revokeObjectURL = origRevokeObjUrl;
+
+        // handleSyncNow merges remote trades/alerts and persists them back to repo
+        const remoteBackup: WorkspaceBackup = {
+          version: 1,
+          exportedAt: baseTimestamp + 100,
+          watchlists: watchlistStore.getState().watchlists,
+          annotations: [],
+          trades: [mockTrade('tr-remote-2', baseTimestamp + 50)],
+          alerts: [mockAlert('al-remote-2', baseTimestamp + 50)],
+          deletedIds: {},
+        };
+
+        const session: CloudAuthSession = {
+          uid: 'uid-sync-1',
+          email: 'sync@example.com',
+          idToken: 'token-valid',
+          refreshToken: 'refresh-valid',
+          expiresAtMs: Date.now() + 3600_000,
+        };
+
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+          const method = init?.method ?? 'GET';
+          if (method === 'GET' && String(url).includes('/workspaces/')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                fields: {
+                  payloadJson: { stringValue: JSON.stringify(remoteBackup) },
+                  updatedAt: { integerValue: String(baseTimestamp + 100) },
+                },
+              }),
+            } as unknown as Response;
+          }
+          return {
+            ok: true,
+            status: 200,
+            text: async () => '{}',
+          } as unknown as Response;
+        });
+
+        await act(async () => {
+          await syncApi!.handleSyncNow(session);
+        });
+
+        const persistedTradesAfterSync = await repo.getTrades();
+        const persistedAlertsAfterSync = await repo.getAlerts();
+        expect(persistedTradesAfterSync.map((t) => t.id).sort()).toEqual([
+          'tr-boot-1',
+          'tr-remote-2',
+        ]);
+        expect(persistedAlertsAfterSync.map((a) => a.id).sort()).toEqual([
+          'al-boot-1',
+          'al-remote-2',
+        ]);
+        expect(syncApi!.entityCounts.trades).toBe(2);
+        expect(syncApi!.entityCounts.alerts).toBe(2);
+
+        // handleImportLocalJson persists trades/alerts and updates provider when providerMode/finnhubApiKey changes
+        const importedBackupJson = serializeWorkspaceBackup({
+          watchlists: watchlistStore.getState().watchlists,
+          annotations: [],
+          trades: [mockTrade('tr-imported-9')],
+          alerts: [mockAlert('al-imported-9')],
+          preferences: {
+            ...preferencesStore.getState().preferences,
+            providerMode: 'finnhub',
+            finnhubApiKey: 'imported-fh-key',
+          },
+        });
+        const mockFile = {
+          text: async () => importedBackupJson,
+        } as unknown as File;
+
+        await act(async () => {
+          await syncApi!.handleImportLocalJson(mockFile);
+        });
+
+        expect((await repo.getTrades()).map((t) => t.id)).toEqual(['tr-imported-9']);
+        expect((await repo.getAlerts()).map((a) => a.id)).toEqual(['al-imported-9']);
+        expect(syncApi!.entityCounts.trades).toBe(1);
+        expect(syncApi!.entityCounts.alerts).toBe(1);
+        expect(createProviderSpy).toHaveBeenCalledWith('finnhub', 'imported-fh-key');
+        expect(setProviderSpy).toHaveBeenCalledTimes(1);
+
+        // handleDeleteCloudVault refreshes expired session before DELETE and catches errors cleanly
+        const refreshSpy = vi
+          .spyOn(FirebaseSyncClient.prototype, 'refreshSession')
+          .mockResolvedValueOnce({
+            ...session,
+            idToken: 'still-near-expiry',
+            expiresAtMs: Date.now() + 10_000, // < 60_000 so handleDeleteCloudVault MUST refresh again
+          })
+          .mockResolvedValueOnce({
+            ...session,
+            idToken: 'fresh-for-delete',
+            expiresAtMs: Date.now() + 3600_000,
+          });
+        const deleteVaultSpy = vi
+          .spyOn(FirebaseSyncClient.prototype, 'deleteWorkspaceVault')
+          .mockResolvedValueOnce(undefined);
+
+        const expiredSession: CloudAuthSession = {
+          ...session,
+          expiresAtMs: Date.now() - 10_000,
+        };
+        vi.spyOn(FirebaseSyncClient.prototype, 'signInWithEmail').mockResolvedValueOnce(
+          expiredSession
+        );
+        vi.spyOn(FirebaseSyncClient.prototype, 'pullWorkspace').mockResolvedValueOnce(null);
+        vi.spyOn(FirebaseSyncClient.prototype, 'pushWorkspace').mockResolvedValueOnce({
+          syncedAt: baseTimestamp,
+          byteLength: 100,
+        });
+
+        await act(async () => {
+          await syncApi!.handleSignInCloud('sync@example.com', 'password123', {
+            apiKey: 'test-firebase-key',
+            projectId: 'test-firebase-project',
+          });
+        });
+
+        await act(async () => {
+          await syncApi!.handleDeleteCloudVault();
+        });
+
+        expect(refreshSpy).toHaveBeenCalledTimes(2);
+        expect(deleteVaultSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ idToken: 'fresh-for-delete' })
+        );
+
+        // Error during handleDeleteCloudVault is captured in cloudSyncError
+        deleteVaultSpy.mockRejectedValueOnce(new Error('Vault delete failed'));
+        await act(async () => {
+          await syncApi!.handleDeleteCloudVault();
+        });
+        expect(syncApi!.cloudSyncError).toBe('Vault delete failed');
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        dom.restore();
+      }
     });
   });
 });

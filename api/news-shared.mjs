@@ -13,6 +13,55 @@ export const ARTICLE_MAX_HTML_BYTES = 262_144;
 export const ARTICLE_EXTRACT_TTL_MS = 1_800_000;
 export const STORY_SUMMARY_TTL_MS = 1_800_000;
 
+/**
+ * Refreshes an entry's recency in an insertion-ordered Map (LRU touch).
+ *
+ * @template K, V
+ * @param {Map<K, V> | null | undefined} map
+ * @param {K} key
+ * @returns {V | undefined}
+ */
+export function touchBoundedCache(map, key) {
+  if (!map || !map.has(key)) return undefined;
+  const val = map.get(key);
+  map.delete(key);
+  map.set(key, val);
+  return val;
+}
+
+/**
+ * Writes an entry into a capacity-bounded Map, purging expired entries first
+ * and then evicting oldest-inserted/least-recently-touched entries if still at capacity.
+ *
+ * @template K, V
+ * @param {Map<K, V> | null | undefined} map
+ * @param {K} key
+ * @param {V} value
+ * @param {number} maxEntries
+ * @param {(value: V) => boolean} [isExpiredFn]
+ */
+export function setBoundedCache(map, key, value, maxEntries, isExpiredFn) {
+  if (!map || !Number.isFinite(maxEntries) || maxEntries <= 0) return;
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  if (map.size >= maxEntries) {
+    if (typeof isExpiredFn === 'function') {
+      for (const [k, v] of map.entries()) {
+        if (isExpiredFn(v)) {
+          map.delete(k);
+        }
+      }
+    }
+    while (map.size >= maxEntries) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
+
 export const ALLOWED_ARTICLE_HOST_SUFFIXES = Object.freeze([
   'federalreserve.gov',
   'sec.gov',
@@ -706,6 +755,7 @@ export async function fetchAndExtractClusterArticle(
 ) {
   const ttlMs = Number(options.ttlMs ?? ARTICLE_EXTRACT_TTL_MS);
   const timeoutMs = Number(options.timeoutMs ?? ARTICLE_FETCH_TIMEOUT_MS);
+  const maxCacheEntries = Number(options.maxCacheEntries ?? 250);
   const clusterId = String(cluster?.clusterId || cluster?.id || cluster?.storyId || '').trim();
   const sources = Array.isArray(cluster?.sources) ? cluster.sources : [];
 
@@ -730,6 +780,7 @@ export async function fetchAndExtractClusterArticle(
     let outcome;
 
     if (cached && now - cached.timestamp < ttlMs) {
+      touchBoundedCache(articleExtractCache, src.url);
       outcome = cached.result;
     } else {
       let pending = articleExtractInFlight?.get(src.url);
@@ -746,7 +797,16 @@ export async function fetchAndExtractClusterArticle(
         articleExtractInFlight?.set(src.url, pending);
       }
       outcome = await pending;
-      articleExtractCache?.set(src.url, { result: outcome, timestamp: Date.now() });
+      if (articleExtractCache) {
+        const writeNow = Date.now();
+        setBoundedCache(
+          articleExtractCache,
+          src.url,
+          { result: outcome, timestamp: writeNow },
+          maxCacheEntries,
+          (entry) => writeNow - entry.timestamp >= ttlMs
+        );
+      }
     }
 
     if (outcome.accessStatus === 'full') {
@@ -803,6 +863,24 @@ export function validateTickerSymbol(rawSymbol) {
     return null;
   }
   return normalized;
+}
+
+/**
+ * Escapes special regular-expression metacharacters in a literal string.
+ */
+export function escapeRegExpLiteral(value) {
+  return String(value ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Builds a case-insensitive boundary-aware RegExp for matching ticker symbols
+ * including dotted (`BRK.B`) or caret-prefixed (`^VIX`) symbols without throwing.
+ */
+export function buildSafeTickerMentionRegex(rawTicker) {
+  const cleaned = String(rawTicker ?? '').trim();
+  if (!cleaned) return null;
+  const escaped = escapeRegExpLiteral(cleaned);
+  return new RegExp(`(?:^|[^A-Za-z0-9_])${escaped}(?=$|[^A-Za-z0-9_])`, 'i');
 }
 
 /**
@@ -870,11 +948,15 @@ function decodeXmlEntities(input) {
   return input.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (full, entity) => {
     if (entity.startsWith('#x') || entity.startsWith('#X')) {
       const code = Number.parseInt(entity.slice(2), 16);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : full;
+      return Number.isInteger(code) && code >= 1 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : full;
     }
     if (entity.startsWith('#')) {
       const code = Number.parseInt(entity.slice(1), 10);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : full;
+      return Number.isInteger(code) && code >= 1 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : full;
     }
     const lower = entity.toLowerCase();
     return Object.prototype.hasOwnProperty.call(NAMED_HTML_ENTITIES, lower)
@@ -1298,6 +1380,10 @@ export function buildDeterministicStorySummaryServer({
 
   const candidates = cleanPool.length > 0 ? cleanPool : cleanRss;
 
+  const tickerMentionRegexes = Array.isArray(relatedTickers)
+    ? relatedTickers.map((t) => buildSafeTickerMentionRegex(t)).filter(Boolean)
+    : [];
+
   const scored = candidates.map((sentence, idx) => {
     let score = idx === 0 ? 18 : idx === 1 ? 14 : idx === 2 ? 10 : idx === 3 ? 6 : 0;
     const quants =
@@ -1308,8 +1394,8 @@ export function buildDeterministicStorySummaryServer({
       sentence.match(/\b(?:announced|reported|cut|raised|approved|forecast|fell|surged|warned|beat|missed|agreed|acquired|launched|expanded|maintained|held|expects|guidance|revenue|profit|margin|yields?)\b/gi)
         ?.length ?? 0;
     score += Math.min(12, verbs * 4);
-    for (const t of relatedTickers) {
-      if (new RegExp(`\\b${String(t).replace('.', '\\.')}\\b`, 'i').test(sentence)) {
+    for (const rx of tickerMentionRegexes) {
+      if (rx.test(sentence)) {
         score += 5;
       }
     }

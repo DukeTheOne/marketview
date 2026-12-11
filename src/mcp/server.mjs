@@ -4,8 +4,6 @@
  * Standard: Model Context Protocol (JSON-RPC 2.0 over Stdio)
  */
 
-import readline from 'node:readline';
-
 const CATALOG = {
   NVDA: {
     name: 'NVIDIA Corporation',
@@ -182,10 +180,21 @@ function handleToolCall(name, args) {
   }
 
   if (name === 'calculate_position_size') {
-    const account = Number(args.accountSize);
-    const riskPct = Number(args.riskPercent);
-    const entry = Number(args.entryPrice);
-    const stop = Number(args.stopLossPrice);
+    const account = Number(args?.accountSize);
+    const riskPct = Number(args?.riskPercent);
+    const entry = Number(args?.entryPrice);
+    const stop = Number(args?.stopLossPrice);
+
+    if (
+      !Number.isFinite(account) || account <= 0 ||
+      !Number.isFinite(riskPct) || riskPct <= 0 ||
+      !Number.isFinite(entry) || entry <= 0 ||
+      !Number.isFinite(stop) || stop <= 0
+    ) {
+      return JSON.stringify({
+        error: 'accountSize, riskPercent, entryPrice, and stopLossPrice must all be finite positive numbers',
+      });
+    }
 
     const dollarRiskAllowed = account * (riskPct / 100);
     const perShareRisk = Math.abs(entry - stop);
@@ -194,21 +203,26 @@ function handleToolCall(name, args) {
       return JSON.stringify({ error: 'Entry price and stop-loss price cannot be identical' });
     }
 
+    const direction = entry >= stop ? 1 : -1;
     const shares = Math.floor(dollarRiskAllowed / perShareRisk);
     const totalCapital = Math.round(shares * entry * 100) / 100;
-    const target2R = Math.round((entry + perShareRisk * 2) * 100) / 100;
-    const target3R = Math.round((entry + perShareRisk * 3) * 100) / 100;
+    const target2R = Math.round((entry + direction * perShareRisk * 2) * 100) / 100;
+    const target3R = Math.round((entry + direction * perShareRisk * 3) * 100) / 100;
+    const pct2R = Math.round(((target2R - entry) / entry) * 1000) / 10;
+    const pct3R = Math.round(((target3R - entry) / entry) * 1000) / 10;
+    const fmtPct = (v) => `${v >= 0 ? '+' : ''}${v}%`;
 
     return JSON.stringify(
       {
+        side: direction === 1 ? 'LONG' : 'SHORT',
         accountSize: `$${account.toLocaleString()}`,
         riskBudget: `$${dollarRiskAllowed.toFixed(2)} (${riskPct}% risk)`,
         recommendedQuantity: `${shares} shares`,
         totalCapitalRequired: `$${totalCapital.toLocaleString()}`,
         capitalPercentOfAccount: `${Math.round((totalCapital / account) * 1000) / 10}%`,
         rMultipleTargets: {
-          twoR_Target: `$${target2R.toFixed(2)} (+${Math.round(((target2R - entry) / entry) * 1000) / 10}%)`,
-          threeR_Target: `$${target3R.toFixed(2)} (+${Math.round(((target3R - entry) / entry) * 1000) / 10}%)`,
+          twoR_Target: `$${target2R.toFixed(2)} (${fmtPct(pct2R)})`,
+          threeR_Target: `$${target3R.toFixed(2)} (${fmtPct(pct3R)})`,
         },
       },
       null,
@@ -247,39 +261,82 @@ function sendResponse(id, result, error = null) {
   process.stdout.write(`Content-Length: ${Buffer.byteLength(str, 'utf-8')}\r\n\r\n${str}`);
 }
 
+function trimLeadingAsciiWhitespace(buf) {
+  let idx = 0;
+  while (
+    idx < buf.length &&
+    (buf[idx] === 0x20 || buf[idx] === 0x09 || buf[idx] === 0x0d || buf[idx] === 0x0a)
+  ) {
+    idx += 1;
+  }
+  return idx > 0 ? buf.subarray(idx) : buf;
+}
+
 async function startStdioServer() {
-  let buffer = '';
+  let rawBuffer = Buffer.alloc(0);
 
-  process.stdin.on('data', (chunk) => {
-    buffer += chunk.toString('utf-8');
-
-    while (true) {
-      const headerEndIndex = buffer.indexOf('\r\n\r\n');
-      if (headerEndIndex === -1) {
+  function drainBuffer(isStreamEnded = false) {
+    while (rawBuffer.length > 0) {
+      rawBuffer = trimLeadingAsciiWhitespace(rawBuffer);
+      if (rawBuffer.length === 0) {
         break;
       }
 
-      const header = buffer.substring(0, headerEndIndex);
-      const match = header.match(/Content-Length:\s*(\d+)/i);
-      if (!match) {
-        // Fallback for raw JSON lines
-        const newlineIndex = buffer.indexOf('\n');
-        if (newlineIndex === -1) break;
-        const line = buffer.substring(0, newlineIndex).trim();
-        buffer = buffer.substring(newlineIndex + 1);
-        if (line) handleMessage(JSON.parse(line));
+      // Case A: NDJSON line (starts with '{' / 0x7b)
+      if (rawBuffer[0] === 0x7b) {
+        const newlineIdx = rawBuffer.indexOf(0x0a);
+        if (newlineIdx === -1) {
+          if (!isStreamEnded) {
+            break;
+          }
+          const trailingLine = rawBuffer.toString('utf-8').trim();
+          rawBuffer = Buffer.alloc(0);
+          if (trailingLine) {
+            try {
+              const parsed = JSON.parse(trailingLine);
+              handleMessage(parsed);
+            } catch (err) {
+              process.stderr.write(`Failed to parse MCP JSON: ${err.message}\n`);
+            }
+          }
+          break;
+        }
+
+        const line = rawBuffer.subarray(0, newlineIdx).toString('utf-8').trim();
+        rawBuffer = rawBuffer.subarray(newlineIdx + 1);
+        if (line) {
+          try {
+            const parsed = JSON.parse(line);
+            handleMessage(parsed);
+          } catch (err) {
+            process.stderr.write(`Failed to parse MCP JSON: ${err.message}\n`);
+          }
+        }
         continue;
       }
 
-      const contentLength = parseInt(match[1], 10);
-      const bodyStartIndex = headerEndIndex + 4;
-
-      if (buffer.length < bodyStartIndex + contentLength) {
+      // Case B: Content-Length framed LSP/MCP packet
+      const headerEndIdx = rawBuffer.indexOf('\r\n\r\n');
+      if (headerEndIdx === -1) {
         break;
       }
 
-      const bodyStr = buffer.substring(bodyStartIndex, bodyStartIndex + contentLength);
-      buffer = buffer.substring(bodyStartIndex + contentLength);
+      const header = rawBuffer.subarray(0, headerEndIdx).toString('ascii');
+      const match = header.match(/Content-Length:\s*(\d+)/i);
+      if (!match) {
+        rawBuffer = rawBuffer.subarray(headerEndIdx + 4);
+        continue;
+      }
+
+      const contentLength = Number.parseInt(match[1], 10);
+      const bodyStart = headerEndIdx + 4;
+
+      if (rawBuffer.length < bodyStart + contentLength) {
+        break;
+      }
+
+      const bodyStr = rawBuffer.subarray(bodyStart, bodyStart + contentLength).toString('utf-8');
+      rawBuffer = rawBuffer.subarray(bodyStart + contentLength);
 
       try {
         const message = JSON.parse(bodyStr);
@@ -288,18 +345,16 @@ async function startStdioServer() {
         process.stderr.write(`Failed to parse MCP JSON: ${err.message}\n`);
       }
     }
+  }
+
+  process.stdin.on('data', (chunk) => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf-8');
+    rawBuffer = Buffer.concat([rawBuffer, buf]);
+    drainBuffer(false);
   });
 
-  // Also support line-delimited JSON-RPC directly
-  const rl = readline.createInterface({ input: process.stdin, terminal: false });
-  rl.on('line', (line) => {
-    line = line.trim();
-    if (line.startsWith('{') && line.endsWith('}')) {
-      try {
-        const parsed = JSON.parse(line);
-        handleMessage(parsed);
-      } catch {}
-    }
+  process.stdin.on('end', () => {
+    drainBuffer(true);
   });
 }
 

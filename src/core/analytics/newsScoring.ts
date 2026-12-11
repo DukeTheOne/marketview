@@ -983,6 +983,24 @@ function extractConcreteAnchorPhrase(text: string): string | null {
 }
 
 /**
+ * Escapes special regular-expression metacharacters in a literal string.
+ */
+export function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Builds a case-insensitive boundary-aware RegExp for matching ticker symbols
+ * including dotted (`BRK.B`) or caret-prefixed (`^VIX`) symbols without throwing.
+ */
+export function buildSafeTickerMentionRegex(rawTicker: string): RegExp | null {
+  const cleaned = String(rawTicker ?? '').trim();
+  if (!cleaned) return null;
+  const escaped = escapeRegExpLiteral(cleaned);
+  return new RegExp(`(?:^|[^A-Za-z0-9_])${escaped}(?=$|[^A-Za-z0-9_])`, 'i');
+}
+
+/**
  * Builds a clean 3-5 sentence prose paragraph from extracted article sentences (or multi-outlet RSS fallback).
  */
 export function buildExtractiveArticleSummary(params: {
@@ -1023,6 +1041,9 @@ export function buildExtractiveArticleSummary(params: {
     );
 
   const candidatePool = cleanExtracted.length > 0 ? cleanExtracted : rawRss;
+  const tickerMentionRegexes = relatedTickers
+    .map((ticker) => buildSafeTickerMentionRegex(ticker))
+    .filter((rx): rx is RegExp => rx !== null);
 
   const scored = candidatePool.map((sentence, idx) => {
     let score = 0;
@@ -1035,8 +1056,8 @@ export function buildExtractiveArticleSummary(params: {
     score += Math.min(18, quantMatches * 6);
 
     let entityMatches = 0;
-    for (const ticker of relatedTickers) {
-      if (new RegExp(`\\b${ticker.replace('.', '\\.')}\\b`, 'i').test(sentence)) {
+    for (const rx of tickerMentionRegexes) {
+      if (rx.test(sentence)) {
         entityMatches += 1;
       }
     }
@@ -1507,6 +1528,10 @@ function buildStoryConcreteBullet(story: NewsStory): string {
     ...splitCleanSentences(story.summary),
   ];
 
+  const tickerMentionRegexes = story.relatedTickers
+    .map((t) => buildSafeTickerMentionRegex(t))
+    .filter((rx): rx is RegExp => rx !== null);
+
   for (const raw of candidateSentences) {
     const cleaned = ensureTerminalPunctuation(raw.replace(/\s+/g, ' ').trim());
     if (
@@ -1518,9 +1543,7 @@ function buildStoryConcreteBullet(story: NewsStory): string {
     ) {
       const mentionsTicker =
         !tickersText ||
-        story.relatedTickers.some((t) =>
-          new RegExp(`\\b${t.replace('.', '\\.')}\\b`, 'i').test(cleaned)
-        );
+        tickerMentionRegexes.some((rx) => rx.test(cleaned));
       const withEntity = mentionsTicker ? cleaned : `${tickersText}: ${cleaned}`;
       return truncateCrisp(withEntity, 220);
     }

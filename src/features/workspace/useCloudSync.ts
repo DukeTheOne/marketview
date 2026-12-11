@@ -17,7 +17,9 @@ import {
   type MarketDataProvider,
   type MarketStore,
   type PreferencesStore,
+  type PriceAlert,
   type StorageRepository,
+  type TradeEntry,
   type WatchlistStore,
   type WorkspaceBackup,
 } from '../../core';
@@ -88,7 +90,7 @@ export interface UseCloudSyncResult {
   handleSignInWithGoogle: (config: FirebaseConfig) => Promise<void>;
   handleSignOutCloud: () => void;
   handleDeleteCloudVault: () => Promise<void>;
-  handleExportLocalJson: () => void;
+  handleExportLocalJson: () => Promise<void>;
   handleImportLocalJson: (file: File) => Promise<void>;
 }
 
@@ -112,12 +114,21 @@ export function useCloudSync({
   const [isSyncing, setIsSyncing] = useState(false);
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
+  const [persistedExtras, setPersistedExtras] = useState<{
+    trades: TradeEntry[];
+    alerts: PriceAlert[];
+  }>({ trades: [], alerts: [] });
 
   const authSessionRef = useRef<CloudAuthSession | null>(authSession);
   authSessionRef.current = authSession;
   const isSyncingRef = useRef(false);
   const isDirtyRef = useRef(false);
   isDirtyRef.current = isDirty;
+
+  const persistedTradesRef = useRef<TradeEntry[]>([]);
+  const persistedAlertsRef = useRef<PriceAlert[]>([]);
+  const extrasVersionRef = useRef(0);
+  const hasCompletedSyncRef = useRef(false);
 
   const lastSyncedHashRef = useRef<string | null>(null);
   const lastSyncEpochMsRef = useRef<number>(Date.now());
@@ -165,6 +176,51 @@ export function useCloudSync({
     lastSyncedHashRef.current = hash;
   }, []);
 
+  useEffect(() => {
+    if (!isHydrated) return;
+    let cancelled = false;
+    const startVersion = extrasVersionRef.current;
+
+    void (async () => {
+      try {
+        const [storedTrades, storedAlerts] = await Promise.all([
+          repo.getTrades(),
+          repo.getAlerts(),
+        ]);
+        if (cancelled || extrasVersionRef.current !== startVersion) return;
+
+        persistedTradesRef.current = storedTrades;
+        persistedAlertsRef.current = storedAlerts;
+
+        if (
+          !isDirtyRef.current &&
+          !hasCompletedSyncRef.current &&
+          !isSyncingRef.current
+        ) {
+          const currentPrefs = preferencesStore.getState().preferences;
+          lastSyncedHashRef.current = computeWorkspaceContentHash({
+            version: 1,
+            exportedAt: 1,
+            watchlists: watchlistStore.getState().watchlists,
+            annotations: annotationStore.getState().annotations,
+            trades: storedTrades,
+            alerts: storedAlerts,
+            deletedIds: currentPrefs.deletedIds ?? {},
+            preferences: currentPrefs,
+          });
+        }
+
+        setPersistedExtras({ trades: storedTrades, alerts: storedAlerts });
+      } catch {
+        // Ignore read failure during boot hydration
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isHydrated, repo, watchlistStore, annotationStore, preferencesStore]);
+
   const currentContentHash = useMemo(
     () =>
       computeWorkspaceContentHash({
@@ -172,12 +228,12 @@ export function useCloudSync({
         exportedAt: 1,
         watchlists,
         annotations,
-        trades: [],
-        alerts: [],
+        trades: persistedExtras.trades,
+        alerts: persistedExtras.alerts,
         deletedIds: savedPreferences.deletedIds ?? {},
         preferences: savedPreferences,
       }),
-    [watchlists, annotations, savedPreferences]
+    [watchlists, annotations, persistedExtras, savedPreferences]
   );
 
   const getWorkspaceBytes = useCallback((): number => {
@@ -186,8 +242,8 @@ export function useCloudSync({
       const serialized = serializeWorkspaceBackup({
         watchlists: watchlistStore.getState().watchlists,
         annotations: annotationStore.getState().annotations,
-        trades: [],
-        alerts: [],
+        trades: persistedTradesRef.current,
+        alerts: persistedAlertsRef.current,
         deletedIds: currentPrefs.deletedIds ?? {},
         preferences: currentPrefs,
       });
@@ -203,11 +259,17 @@ export function useCloudSync({
     () => ({
       watchlists: watchlists.length,
       annotations: annotations.length,
-      trades: 0,
-      alerts: 0,
+      trades: persistedExtras.trades.length,
+      alerts: persistedExtras.alerts.length,
       tombstones: Object.keys(savedPreferences.deletedIds ?? {}).length,
     }),
-    [watchlists.length, annotations.length, savedPreferences.deletedIds]
+    [
+      watchlists.length,
+      annotations.length,
+      persistedExtras.trades.length,
+      persistedExtras.alerts.length,
+      savedPreferences.deletedIds,
+    ]
   );
 
   const handleSyncNow = useCallback(
@@ -256,13 +318,18 @@ export function useCloudSync({
         const preSyncActiveTicker = marketStore.getState().activeTicker;
         const wasFreshDevice = !preSyncPrefs.lastCloudSyncTimestamp;
 
+        const [storedTrades, storedAlerts] = await Promise.all([
+          repo.getTrades(),
+          repo.getAlerts(),
+        ]);
+
         const local: WorkspaceBackup = {
           version: 1,
           exportedAt: Math.floor(Date.now() / 1000),
           watchlists: watchlistStore.getState().watchlists,
           annotations: annotationStore.getState().annotations,
-          trades: [],
-          alerts: [],
+          trades: storedTrades,
+          alerts: storedAlerts,
           deletedIds: preSyncPrefs.deletedIds ?? {},
           preferences: preSyncPrefs,
         };
@@ -279,6 +346,16 @@ export function useCloudSync({
 
           await repo.saveAnnotations(finalToPush.annotations);
           await annotationStore.getState().hydrate();
+
+          await repo.saveTrades(finalToPush.trades);
+          await repo.saveAlerts(finalToPush.alerts);
+          extrasVersionRef.current += 1;
+          persistedTradesRef.current = finalToPush.trades;
+          persistedAlertsRef.current = finalToPush.alerts;
+          setPersistedExtras({
+            trades: finalToPush.trades,
+            alerts: finalToPush.alerts,
+          });
 
           if (finalToPush.preferences) {
             await preferencesStore.getState().updatePreferences({
@@ -317,6 +394,13 @@ export function useCloudSync({
           }
         } else {
           finalToPush = garbageCollectWorkspace(local);
+          extrasVersionRef.current += 1;
+          persistedTradesRef.current = finalToPush.trades;
+          persistedAlertsRef.current = finalToPush.alerts;
+          setPersistedExtras({
+            trades: finalToPush.trades,
+            alerts: finalToPush.alerts,
+          });
         }
 
         let syncedAt = Math.floor(Date.now() / 1000);
@@ -326,6 +410,7 @@ export function useCloudSync({
         }
 
         const cleanFinal = garbageCollectWorkspace(finalToPush);
+        hasCompletedSyncRef.current = true;
         lastSyncedHashRef.current = computeWorkspaceContentHash(cleanFinal);
         lastSyncEpochMsRef.current = Date.now();
         isDirtyRef.current = false;
@@ -483,6 +568,7 @@ export function useCloudSync({
 
   const handleSignOutCloud = useCallback(() => {
     updateAuthSession(null);
+    hasCompletedSyncRef.current = false;
     lastSyncedHashRef.current = null;
     isDirtyRef.current = false;
     setIsDirty(false);
@@ -499,30 +585,51 @@ export function useCloudSync({
   const handleDeleteCloudVault = useCallback(async () => {
     const activeSession = authSessionRef.current;
     if (!activeSession) return;
-    const { apiKey, projectId } = resolveFirebaseCredentials();
-    const client = getOrCreateSyncClient(apiKey, projectId);
+    setCloudSyncError(null);
+    try {
+      const { apiKey, projectId } = resolveFirebaseCredentials();
+      const client = getOrCreateSyncClient(apiKey, projectId);
 
-    await client.deleteWorkspaceVault(activeSession);
-    lastSyncedHashRef.current = null;
-    isDirtyRef.current = false;
-    setIsDirty(false);
-    if (autoSyncTimerRef.current) {
-      clearTimeout(autoSyncTimerRef.current);
-      autoSyncTimerRef.current = null;
+      let currentSession = activeSession;
+      if (currentSession.expiresAtMs < Date.now() + 60_000) {
+        currentSession = await client.refreshSession(currentSession);
+        updateAuthSession(currentSession);
+      }
+
+      await client.deleteWorkspaceVault(currentSession);
+      hasCompletedSyncRef.current = false;
+      lastSyncedHashRef.current = null;
+      isDirtyRef.current = false;
+      setIsDirty(false);
+      if (autoSyncTimerRef.current) {
+        clearTimeout(autoSyncTimerRef.current);
+        autoSyncTimerRef.current = null;
+      }
+      await preferencesStore.getState().updatePreferences({
+        lastCloudSyncTimestamp: null,
+      });
+    } catch (err) {
+      setCloudSyncError(err instanceof Error ? err.message : String(err));
     }
-    await preferencesStore.getState().updatePreferences({
-      lastCloudSyncTimestamp: null,
-    });
-  }, [getOrCreateSyncClient, preferencesStore, resolveFirebaseCredentials]);
+  }, [
+    getOrCreateSyncClient,
+    preferencesStore,
+    resolveFirebaseCredentials,
+    updateAuthSession,
+  ]);
 
-  const handleExportLocalJson = useCallback(() => {
+  const handleExportLocalJson = useCallback(async () => {
     try {
       const currentPrefs = preferencesStore.getState().preferences;
+      const [storedTrades, storedAlerts] = await Promise.all([
+        repo.getTrades(),
+        repo.getAlerts(),
+      ]);
       const serialized = serializeWorkspaceBackup({
         watchlists: watchlistStore.getState().watchlists,
         annotations: annotationStore.getState().annotations,
-        trades: [],
-        alerts: [],
+        trades: storedTrades,
+        alerts: storedAlerts,
         deletedIds: currentPrefs.deletedIds ?? {},
         preferences: currentPrefs,
       });
@@ -538,7 +645,7 @@ export function useCloudSync({
     } catch (err) {
       setCloudSyncError(err instanceof Error ? err.message : String(err));
     }
-  }, [annotationStore, preferencesStore, watchlistStore]);
+  }, [annotationStore, preferencesStore, repo, watchlistStore]);
 
   const handleImportLocalJson = useCallback(
     async (file: File) => {
@@ -552,6 +659,16 @@ export function useCloudSync({
       await repo.saveAnnotations(cleaned.annotations);
       await annotationStore.getState().hydrate();
 
+      await repo.saveTrades(cleaned.trades);
+      await repo.saveAlerts(cleaned.alerts);
+      extrasVersionRef.current += 1;
+      persistedTradesRef.current = cleaned.trades;
+      persistedAlertsRef.current = cleaned.alerts;
+      setPersistedExtras({
+        trades: cleaned.trades,
+        alerts: cleaned.alerts,
+      });
+
       if (cleaned.preferences) {
         const currentPrefs = preferencesStore.getState().preferences;
         await preferencesStore.getState().updatePreferences({
@@ -561,6 +678,17 @@ export function useCloudSync({
             ...(cleaned.deletedIds ?? {}),
           },
         });
+
+        if (
+          cleaned.preferences.providerMode !== currentPrefs.providerMode ||
+          cleaned.preferences.finnhubApiKey !== currentPrefs.finnhubApiKey
+        ) {
+          const restoredProvider = createProvider(
+            cleaned.preferences.providerMode,
+            cleaned.preferences.finnhubApiKey
+          );
+          await marketStore.getState().setProvider(restoredProvider);
+        }
 
         if (cleaned.preferences.activeTicker) {
           await marketStore.getState().setActiveTicker(cleaned.preferences.activeTicker);
@@ -592,6 +720,7 @@ export function useCloudSync({
     },
     [
       annotationStore,
+      createProvider,
       marketStore,
       onProviderAdopted,
       preferencesStore,

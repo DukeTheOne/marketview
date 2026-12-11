@@ -32,16 +32,27 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
-function buildOptionsCacheKey(options?: NewsQueryOptions): string {
-  if (!options) {
-    return 'default';
+function hashCredentialFingerprint(secret: string | undefined): string {
+  const trimmed = secret?.trim() ?? '';
+  if (!trimmed) return '0';
+  let hash = 2166136261;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    hash ^= trimmed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
   }
+  return (hash >>> 0).toString(16);
+}
+
+function buildOptionsCacheKey(options: NewsQueryOptions = {}): string {
   const byok = options.byokLlmConfig;
+  const trimmedByokKey = byok?.apiKey?.trim() ?? '';
+  const byokKeyHash = hashCredentialFingerprint(trimmedByokKey);
   const byokPart =
-    byok?.enabled && byok.apiKey.trim()
-      ? `byok:${byok.provider}:${byok.model}:${byok.baseUrl}`
+    byok?.enabled && trimmedByokKey
+      ? `byok:${byok.provider}:${byok.model}:${byok.baseUrl}:${byokKeyHash}`
       : 'no-byok';
-  const fhPart = options.finnhubApiKey?.trim() ? 'fh:1' : 'fh:0';
+  const fhHash = hashCredentialFingerprint(options.finnhubApiKey);
+  const fhPart = `fh:${fhHash}`;
   const skipPart = options.skipLlm ? 'skip:1' : 'skip:0';
   return `${byokPart}|${fhPart}|${skipPart}`;
 }
@@ -162,8 +173,8 @@ export class CachedNewsDataProvider implements NewsDataProvider {
     options?: NewsQueryOptions
   ): Promise<TickerEarningsSnapshot> {
     const ticker = TickerSymbolSchema.parse(rawTicker);
-    const hasFinnhubKey = Boolean(options?.finnhubApiKey?.trim());
-    const key = `${ticker}|fh:${hasFinnhubKey ? 1 : 0}`;
+    const fhHash = hashCredentialFingerprint(options?.finnhubApiKey);
+    const key = `${ticker}|fh:${fhHash}`;
     const existing = this.earningsCache.get(key);
     const currentTime = this.now();
 
@@ -241,8 +252,10 @@ export class CachedNewsDataProvider implements NewsDataProvider {
     return promise;
   }
 
-  public clearCache(scope?: 'market' | 'ticker' | 'earnings' | string): void {
-    if (!scope) {
+  public clearCache(
+    scope?: 'all' | 'market' | 'ticker' | 'earnings' | 'summaries' | string
+  ): void {
+    if (!scope || scope === 'all') {
       this.marketCache.clear();
       this.tickerCache.clear();
       this.earningsCache.clear();
@@ -260,6 +273,10 @@ export class CachedNewsDataProvider implements NewsDataProvider {
     }
     if (scope === 'earnings') {
       this.earningsCache.clear();
+      return;
+    }
+    if (scope === 'summaries') {
+      this.storySummaryCache.clear();
       return;
     }
     const upper = scope.trim().toUpperCase();

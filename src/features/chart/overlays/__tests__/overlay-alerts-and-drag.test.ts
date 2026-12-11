@@ -1,14 +1,16 @@
-import { createElement } from 'react';
+import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { PriceAlert } from '../../../../core/schemas/alert';
 import type { ChartAnnotation, LogicalAnchor } from '../../../../core/schemas/annotation';
+import { ChartContainer } from '../../ChartContainer';
 import type { ChartOverlayHostContext, CoordinateProjector } from '../../types';
 import {
   OverlayCanvas,
   applyDraggedAnchorUpdate,
 } from '../OverlayCanvas';
 import { PriceAlertLinesLayer } from '../PriceAlertLinesLayer';
+import { fibonacciPlugin } from '../plugins/FibonacciPlugin';
 
 function createDeterministicProjector(
   overrides?: Partial<CoordinateProjector>
@@ -399,5 +401,397 @@ describe('OverlayCanvas Interactive Drag-to-Edit Anchor Handles', () => {
     const emptyResult = applyDraggedAnchorUpdate(emptyAnchors, 0, nextAnchor);
     expect(emptyResult).toEqual([]);
     expect(emptyResult).not.toBe(emptyAnchors);
+  });
+});
+
+describe('AUD-009 & AUD-010: Payload Validation, Ticker Reset, RTL Ray & Drag Unmount Cleanup', () => {
+  it('AUD-009: renders OverlayCanvas with empty payloads on trade_marker and trendline without throwing or emitting strokeWidth="NaN"', () => {
+    const hostContext = createHostContext('NVDA');
+    const malformedAnnotations: ChartAnnotation[] = [
+      {
+        id: 'tm-empty',
+        ticker: 'NVDA',
+        type: 'trade_marker',
+        anchors: [{ timestamp: 1711320000, price: 132.5 }],
+        payload: {},
+        createdAt: 1711350000,
+        updatedAt: 1711350000,
+      },
+      {
+        id: 'trend-empty',
+        ticker: 'NVDA',
+        type: 'trendline',
+        anchors: [
+          { timestamp: 1711310000, price: 125.0 },
+          { timestamp: 1711340000, price: 142.0 },
+        ],
+        payload: {},
+        createdAt: 1711350000,
+        updatedAt: 1711350000,
+      },
+      {
+        id: 'tm-nan-price',
+        ticker: 'NVDA',
+        type: 'trade_marker',
+        anchors: [{ timestamp: 1711325000, price: 140.0 }],
+        payload: { side: 'BUY', price: Number.NaN, quantity: 10 },
+        createdAt: 1711350000,
+        updatedAt: 1711350000,
+      },
+    ];
+
+    const html = renderToStaticMarkup(
+      createElement(OverlayCanvas, {
+        hostContext,
+        annotations: malformedAnnotations,
+        activeTool: null,
+        selectedAnnotationId: null,
+        onSelectTool: vi.fn(),
+        onSelectAnnotation: vi.fn(),
+        onAddAnnotation: vi.fn(),
+        onUpdateAnnotation: vi.fn(),
+        onDeleteAnnotation: vi.fn(),
+      })
+    );
+
+    expect(html).toContain('BUY 100 @ $132.50');
+    expect(html).toContain('BUY 100 @ $140.00');
+    expect(html).not.toContain('strokeWidth="NaN"');
+    expect(html).not.toContain('stroke-width="NaN"');
+    expect(html).toContain('stroke-width="2"');
+  });
+
+  it('AUD-010: renders right-to-left extended TrendlinePlugin ray starting at leftmost anchor x1="150" through 400 to x2="3000"', () => {
+    const hostContext = createHostContext('NVDA');
+    const rtlTrendline: ChartAnnotation = {
+      id: 'trend-rtl',
+      ticker: 'NVDA',
+      type: 'trendline',
+      anchors: [
+        // p1.x = (1711340000 - 1711300000) / 100 = 400, p1.y = 500 - 150 = 350
+        { timestamp: 1711340000, price: 150.0 },
+        // p2.x = (1711315000 - 1711300000) / 100 = 150, p2.y = 500 - 100 = 400
+        { timestamp: 1711315000, price: 100.0 },
+      ],
+      payload: {
+        color: '#38bdf8',
+        lineWidth: 2,
+        lineStyle: 'solid',
+        extendRight: true,
+        showLabel: false,
+      },
+      createdAt: 1711350000,
+      updatedAt: 1711350000,
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(OverlayCanvas, {
+        hostContext,
+        annotations: [rtlTrendline],
+        activeTool: null,
+        selectedAnnotationId: null,
+        onSelectTool: vi.fn(),
+        onSelectAnnotation: vi.fn(),
+        onAddAnnotation: vi.fn(),
+        onUpdateAnnotation: vi.fn(),
+        onDeleteAnnotation: vi.fn(),
+      })
+    );
+
+    expect(html).toMatch(/<line[^>]*x1="150"[^>]*y1="400"[^>]*x2="3000"[^>]*y2="-170"/);
+  });
+
+  it('AUD-009: OverlayCanvas resets draft/drag state when hostContext.ticker changes', () => {
+    const stateSpies: Array<{ val: unknown; setterSpy: ReturnType<typeof vi.fn> }> = [];
+    const refs: Array<{ current: unknown }> = [];
+    const effects: Array<{ fn: () => void | (() => void); deps?: unknown[] }> = [];
+    let refIdx = 0;
+    let stateIdx = 0;
+
+    const dispatcher = {
+      useRef: (initial: unknown) => {
+        const idx = refIdx++;
+        if (!refs[idx]) refs[idx] = { current: initial };
+        return refs[idx];
+      },
+      useState: (initial: unknown) => {
+        const idx = stateIdx++;
+        if (!stateSpies[idx]) {
+          const val = typeof initial === 'function' ? (initial as () => unknown)() : initial;
+          const setterSpy = vi.fn((next: unknown) => {
+            stateSpies[idx]!.val =
+              typeof next === 'function' ? (next as (prev: unknown) => unknown)(stateSpies[idx]!.val) : next;
+          });
+          stateSpies[idx] = { val, setterSpy };
+        }
+        return [stateSpies[idx]!.val, stateSpies[idx]!.setterSpy];
+      },
+      useMemo: (fn: () => unknown) => fn(),
+      useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+        effects.push({ fn, deps });
+      },
+      useCallback: (fn: unknown) => fn,
+      useLayoutEffect: () => {},
+      readContext: () => {},
+      useContext: () => {},
+      useId: () => 'id',
+      useTransition: () => [false, (fn: () => void) => fn()],
+    };
+
+    const internals = (React as unknown as { __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: { H: unknown } })
+      .__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+    const prevH = internals.H;
+    internals.H = dispatcher;
+
+    try {
+      const baseProps = {
+        annotations: [] as ChartAnnotation[],
+        activeTool: 'trendline' as const,
+        selectedAnnotationId: null,
+        onSelectTool: vi.fn(),
+        onSelectAnnotation: vi.fn(),
+        onAddAnnotation: vi.fn().mockResolvedValue(undefined),
+        onUpdateAnnotation: vi.fn().mockResolvedValue(undefined),
+        onDeleteAnnotation: vi.fn().mockResolvedValue(undefined),
+      };
+
+      OverlayCanvas({ ...baseProps, hostContext: createHostContext('NVDA') });
+      const firstResetEffect = effects[0]!;
+      expect(firstResetEffect.deps).toEqual(['trendline', 'NVDA']);
+
+      // Simulate active draft/drag state before ticker switches
+      stateSpies.forEach((s) => s.setterSpy.mockClear());
+      effects.length = 0;
+      refIdx = 0;
+      stateIdx = 0;
+
+      OverlayCanvas({ ...baseProps, hostContext: createHostContext('AAPL') });
+      const secondResetEffect = effects[0]!;
+      expect(secondResetEffect.deps).toEqual(['trendline', 'AAPL']);
+      expect(secondResetEffect.deps).not.toEqual(firstResetEffect.deps);
+
+      secondResetEffect.fn();
+      // mousePoint, draftAnchors, draggingAnchor, draggedAnchorPreview setters all reset
+      expect(stateSpies[0]!.setterSpy).toHaveBeenCalledWith(null);
+      expect(stateSpies[1]!.setterSpy).toHaveBeenCalledWith([]);
+      expect(stateSpies[2]!.setterSpy).toHaveBeenCalledWith(null);
+      expect(stateSpies[3]!.setterSpy).toHaveBeenCalledWith(null);
+    } finally {
+      internals.H = prevH;
+    }
+  });
+
+  it('AUD-010: FibonacciPlugin cleans up window mousemove/mouseup listeners on unmount mid-drag', () => {
+    const listeners = new Map<string, Set<EventListener>>();
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+    const mockWindow = {
+      addEventListener: vi.fn((type: string, cb: EventListener) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(cb);
+      }),
+      removeEventListener: vi.fn((type: string, cb: EventListener) => {
+        listeners.get(type)?.delete(cb);
+      }),
+    };
+    (globalThis as unknown as { window: unknown }).window = mockWindow;
+
+    const refs: Array<{ current: unknown }> = [];
+    const effects: Array<() => void | (() => void)> = [];
+    let refIdx = 0;
+    const dispatcher = {
+      useRef: (initial: unknown) => {
+        const idx = refIdx++;
+        if (!refs[idx]) refs[idx] = { current: initial };
+        return refs[idx];
+      },
+      useState: (initial: unknown) => [initial, vi.fn()],
+      useMemo: (fn: () => unknown) => fn(),
+      useEffect: (fn: () => void | (() => void)) => {
+        effects.push(fn);
+      },
+      useCallback: (fn: unknown) => fn,
+      useLayoutEffect: () => {},
+      readContext: () => {},
+      useContext: () => {},
+      useId: () => 'id',
+      useTransition: () => [false, (fn: () => void) => fn()],
+    };
+
+    const internals = (React as unknown as { __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: { H: unknown } })
+      .__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+    const prevH = internals.H;
+    internals.H = dispatcher;
+
+    try {
+      const fibAnnotation: ChartAnnotation = {
+        id: 'fib-unmount',
+        ticker: 'NVDA',
+        type: 'fibonacci',
+        anchors: [
+          { timestamp: 1711310000, price: 120 },
+          { timestamp: 1711340000, price: 150 },
+        ],
+        payload: {},
+        createdAt: 1711350000,
+        updatedAt: 1711350000,
+      };
+      const vnode = fibonacciPlugin.renderAnnotation({
+        annotation: fibAnnotation,
+        payload: fibonacciPlugin.createDefaultPayload(fibAnnotation.anchors),
+        isSelected: true,
+        projector: createDeterministicProjector(),
+        onSelect: vi.fn(),
+        onUpdate: vi.fn(),
+        onDelete: vi.fn(),
+      }) as React.ReactElement<{ children?: React.ReactNode }>;
+
+      const fibFn = vnode.type as (props: unknown) => React.ReactElement<{ children?: React.ReactNode }>;
+      const rendered = fibFn(vnode.props);
+      const unmountCleanup = effects[0]!();
+
+      // Locate first handle div (has onMouseDown and title="Drag anchor 1")
+      const findHandle = (node: unknown): ((e: unknown) => void) | null => {
+        if (!React.isValidElement(node)) return null;
+        const props = node.props as { title?: string; onMouseDown?: (e: unknown) => void; children?: React.ReactNode };
+        if (props.title === 'Drag start anchor (0.0%)' && props.onMouseDown) {
+          return props.onMouseDown;
+        }
+        for (const child of React.Children.toArray(props.children)) {
+          const found = findHandle(child);
+          if (found) return found;
+        }
+        return null;
+      };
+
+      const startDrag = findHandle(rendered);
+      expect(startDrag).toBeTypeOf('function');
+      startDrag!({ stopPropagation: vi.fn(), preventDefault: vi.fn(), clientX: 100, clientY: 200 });
+
+      expect(listeners.get('mousemove')?.size).toBe(1);
+      expect(listeners.get('mouseup')?.size).toBe(1);
+
+      // Unmount before mouseup fires
+      expect(typeof unmountCleanup).toBe('function');
+      (unmountCleanup as () => void)();
+
+      expect(listeners.get('mousemove')?.size).toBe(0);
+      expect(listeners.get('mouseup')?.size).toBe(0);
+    } finally {
+      internals.H = prevH;
+      if (prevWindow === undefined) {
+        delete (globalThis as unknown as { window?: unknown }).window;
+      } else {
+        (globalThis as unknown as { window: unknown }).window = prevWindow;
+      }
+    }
+  });
+
+  it('AUD-010: ChartContainer cleans up window pan listeners and body cursor on unmount mid-pan', () => {
+    const listeners = new Map<string, Set<EventListener>>();
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+    const prevDocument = (globalThis as unknown as { document?: unknown }).document;
+    const mockBodyStyle = { cursor: '' };
+    const mockWindow = {
+      addEventListener: vi.fn((type: string, cb: EventListener) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(cb);
+      }),
+      removeEventListener: vi.fn((type: string, cb: EventListener) => {
+        listeners.get(type)?.delete(cb);
+      }),
+    };
+    (globalThis as unknown as { window: unknown }).window = mockWindow;
+    (globalThis as unknown as { document: unknown }).document = { body: { style: mockBodyStyle } };
+
+    const refs: Array<{ current: unknown }> = [];
+    const stateSpies: Array<{ val: unknown; setterSpy: ReturnType<typeof vi.fn> }> = [];
+    const effects: Array<() => void | (() => void)> = [];
+    let refIdx = 0;
+    let stateIdx = 0;
+
+    const dispatcher = {
+      useRef: (initial: unknown) => {
+        const idx = refIdx++;
+        if (!refs[idx]) refs[idx] = { current: initial };
+        return refs[idx];
+      },
+      useState: (initial: unknown) => {
+        const idx = stateIdx++;
+        if (!stateSpies[idx]) {
+          const val = typeof initial === 'function' ? (initial as () => unknown)() : initial;
+          stateSpies[idx] = { val, setterSpy: vi.fn() };
+        }
+        return [stateSpies[idx]!.val, stateSpies[idx]!.setterSpy];
+      },
+      useMemo: (fn: () => unknown) => fn(),
+      useEffect: (fn: () => void | (() => void)) => {
+        effects.push(fn);
+      },
+      useCallback: (fn: unknown) => fn,
+      useLayoutEffect: () => {},
+      readContext: () => {},
+      useContext: () => {},
+      useId: () => 'id',
+      useTransition: () => [false, (fn: () => void) => fn()],
+    };
+
+    const internals = (React as unknown as { __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: { H: unknown } })
+      .__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+    const prevH = internals.H;
+    internals.H = dispatcher;
+
+    try {
+      const rootVnode = ChartContainer({
+        ticker: 'NVDA',
+        timeframe: '1M',
+        candles: [],
+      }) as React.ReactElement<{ onMouseDownCapture?: (e: unknown) => void }>;
+
+      const mockTarget = {};
+      refs[0]!.current = {
+        contains: (t: unknown) => t === mockTarget,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 500 }),
+      };
+      refs[1]!.current = {
+        priceScale: () => ({
+          width: () => 60,
+          options: () => ({ autoScale: true }),
+          applyOptions: vi.fn(),
+          setAutoScale: vi.fn(),
+        }),
+      };
+
+      const panUnmountCleanup = effects[effects.length - 1]!();
+
+      rootVnode.props.onMouseDownCapture?.({
+        button: 0,
+        target: mockTarget,
+        clientX: 200,
+        clientY: 200,
+      });
+
+      expect(mockBodyStyle.cursor).toBe('grabbing');
+      expect(listeners.get('mousemove')?.size).toBe(1);
+      expect(listeners.get('mouseup')?.size).toBe(1);
+
+      expect(typeof panUnmountCleanup).toBe('function');
+      (panUnmountCleanup as () => void)();
+
+      expect(mockBodyStyle.cursor).toBe('');
+      expect(listeners.get('mousemove')?.size).toBe(0);
+      expect(listeners.get('mouseup')?.size).toBe(0);
+    } finally {
+      internals.H = prevH;
+      if (prevWindow === undefined) {
+        delete (globalThis as unknown as { window?: unknown }).window;
+      } else {
+        (globalThis as unknown as { window: unknown }).window = prevWindow;
+      }
+      if (prevDocument === undefined) {
+        delete (globalThis as unknown as { document?: unknown }).document;
+      } else {
+        (globalThis as unknown as { document: unknown }).document = prevDocument;
+      }
+    }
   });
 });

@@ -86,9 +86,10 @@ export function calculateJournalSummary(trades: TradeEntry[]): JournalSummary {
       continue;
     }
 
-    closedTrades += 1;
     const pnl = calculateTradeRealizedPnL(trade);
     if (pnl === null) continue;
+
+    closedTrades += 1;
 
     totalRealizedPnL += pnl;
 

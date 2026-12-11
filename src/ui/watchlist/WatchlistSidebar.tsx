@@ -27,6 +27,21 @@ export interface WatchlistSidebarProps {
   onSearchTickers?: (query: string) => Promise<TickerSearchResult[]>;
   isCollapsed?: boolean;
   annotationsCountByTicker?: Record<string, number>;
+  /**
+   * Enables responsive slide-over drawer behavior below lg (< 1024px),
+   * matching StockDetailSplitPanel. Defaults to false for legacy tests.
+   */
+  responsiveOverlay?: boolean;
+  /**
+   * Independent narrow-viewport (< 1024px) drawer visibility.
+   * Never mutates desktop persisted `isCollapsed`.
+   */
+  isMobileOverlayOpen?: boolean;
+  /**
+   * Invoked on backdrop click, close button click, ticker selection, or
+   * ticker add while the narrow-viewport slide-over drawer is open.
+   */
+  onCloseMobileOverlay?: () => void;
 }
 
 export function WatchlistSidebar({
@@ -45,6 +60,9 @@ export function WatchlistSidebar({
   onSearchTickers,
   isCollapsed = false,
   annotationsCountByTicker,
+  responsiveOverlay = false,
+  isMobileOverlayOpen = false,
+  onCloseMobileOverlay,
 }: WatchlistSidebarProps) {
   const [tickerInput, setTickerInput] = useState('');
   const [internalSearchResults, setInternalSearchResults] = useState<
@@ -143,11 +161,17 @@ export function WatchlistSidebar({
 
     if (isAlreadyInWatchlist) {
       onSelectTicker(item.ticker);
+      if (isMobileOverlayOpen) {
+        onCloseMobileOverlay?.();
+      }
       return;
     }
 
     try {
       await onAddTicker(activeWatchlist.id, item.ticker);
+      if (isMobileOverlayOpen) {
+        onCloseMobileOverlay?.();
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Invalid ticker symbol');
     }
@@ -165,6 +189,9 @@ export function WatchlistSidebar({
     try {
       await onAddTicker(activeWatchlist.id, tickerInput.trim());
       setTickerInput('');
+      if (isMobileOverlayOpen) {
+        onCloseMobileOverlay?.();
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Invalid ticker symbol');
     }
@@ -208,12 +235,30 @@ export function WatchlistSidebar({
     tickerInput.trim().length >= 1 &&
     effectiveSearchResults.length > 0;
 
-  if (isCollapsed) {
+  if (!responsiveOverlay && isCollapsed) {
     return null;
   }
 
-  return (
-    <aside className="flex h-full w-56 shrink-0 flex-col border-r border-slate-800 bg-slate-900/70">
+  if (responsiveOverlay && isCollapsed && !isMobileOverlayOpen) {
+    return null;
+  }
+
+  const mobileLayoutClass = isMobileOverlayOpen
+    ? 'fixed inset-y-14 left-0 z-40 flex w-64 max-w-[85vw] flex-col border-r border-slate-800 bg-slate-900 shadow-2xl'
+    : 'hidden';
+  const desktopLayoutClass = !isCollapsed
+    ? 'lg:static lg:inset-auto lg:z-auto lg:flex lg:h-full lg:w-56 lg:max-w-none lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-800 lg:bg-slate-900/70 lg:shadow-none'
+    : 'lg:hidden';
+
+  const asideContent = (
+    <aside
+      data-testid={responsiveOverlay ? 'watchlist-sidebar' : undefined}
+      className={
+        responsiveOverlay
+          ? `${mobileLayoutClass} ${desktopLayoutClass}`
+          : 'flex h-full w-56 shrink-0 flex-col border-r border-slate-800 bg-slate-900/70'
+      }
+    >
       {/* Watchlist Selector Header */}
       <div className="border-b border-slate-800 p-2.5">
         <div className={`${watchlists.length > 1 ? 'mb-2' : ''} flex items-center justify-between`}>
@@ -262,6 +307,18 @@ export function WatchlistSidebar({
                 className="rounded p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-400"
               >
                 <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {responsiveOverlay && (
+              <button
+                type="button"
+                data-testid="watchlist-mobile-close-btn"
+                aria-label="Close watchlist"
+                title="Close watchlist"
+                onClick={() => onCloseMobileOverlay?.()}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200 lg:hidden"
+              >
+                <X className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
@@ -446,7 +503,12 @@ export function WatchlistSidebar({
           return (
             <div
               key={ticker}
-              onClick={() => onSelectTicker(ticker)}
+              onClick={() => {
+                onSelectTicker(ticker);
+                if (isMobileOverlayOpen) {
+                  onCloseMobileOverlay?.();
+                }
+              }}
               className={`group flex cursor-pointer items-center justify-between gap-1.5 px-2.5 py-2 transition ${
                 isSelected
                   ? 'bg-emerald-500/10 border-l-2 border-l-emerald-400'
@@ -524,5 +586,23 @@ export function WatchlistSidebar({
         )}
       </div>
     </aside>
+  );
+
+  if (!responsiveOverlay) {
+    return asideContent;
+  }
+
+  return (
+    <>
+      {isMobileOverlayOpen && (
+        <div
+          data-testid="watchlist-sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => onCloseMobileOverlay?.()}
+          className="fixed inset-x-0 bottom-0 top-14 z-30 bg-slate-950/60 backdrop-blur-[1px] lg:hidden"
+        />
+      )}
+      {asideContent}
+    </>
   );
 }

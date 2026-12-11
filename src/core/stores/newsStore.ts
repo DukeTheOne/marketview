@@ -81,7 +81,9 @@ export interface NewsState {
 export type NewsStore = StoreApi<NewsState>;
 
 interface ClearableNewsProvider {
-  clearCache?: (scope?: 'market' | 'ticker' | 'earnings' | string) => void;
+  clearCache?: (
+    scope?: 'all' | 'market' | 'ticker' | 'earnings' | 'summaries' | string
+  ) => void;
 }
 
 const HEADLINE_MAX_ITEMS = 20;
@@ -526,7 +528,16 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
     loadStorySummary: async (storyId, options = {}) => {
       const force = options.force ?? false;
       const state = get();
-      const story = state.marketStories.find((s) => s.id === storyId);
+      let story = state.marketStories.find((s) => s.id === storyId);
+      if (!story) {
+        for (const tickerSnap of Object.values(state.tickerNewsBySymbol)) {
+          const found = tickerSnap.stories.find((s) => s.id === storyId);
+          if (found) {
+            story = found;
+            break;
+          }
+        }
+      }
       if (!story) {
         return;
       }
@@ -565,8 +576,8 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
             result.curationMode === 'llm_gemini' ||
             result.curationMode === 'llm_openai_compatible';
 
-          set((prev) => ({
-            marketStories: prev.marketStories.map((item) =>
+          set((prev) => {
+            const patchStory = (item: NewsStory): NewsStory =>
               item.id === storyId
                 ? {
                     ...item,
@@ -578,17 +589,47 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
                     summaryModelLabel: result.modelLabel,
                     isLlmEnriched: item.isLlmEnriched || isLlmMode,
                   }
-                : item
-            ),
-            loadingStorySummaryById: {
-              ...prev.loadingStorySummaryById,
-              [storyId]: false,
-            },
-            storySummaryErrorById: {
-              ...prev.storySummaryErrorById,
-              [storyId]: null,
-            },
-          }));
+                : item;
+
+            const hasMarketMatch = prev.marketStories.some(
+              (item) => item.id === storyId
+            );
+            let hasTickerMatch = false;
+            const nextTickerNewsBySymbol: Record<string, TickerNewsSnapshot> = {};
+            for (const [symbol, tickerSnap] of Object.entries(
+              prev.tickerNewsBySymbol
+            )) {
+              const matched = tickerSnap.stories.some(
+                (item) => item.id === storyId
+              );
+              if (matched) {
+                hasTickerMatch = true;
+                nextTickerNewsBySymbol[symbol] = {
+                  ...tickerSnap,
+                  stories: tickerSnap.stories.map(patchStory),
+                };
+              } else {
+                nextTickerNewsBySymbol[symbol] = tickerSnap;
+              }
+            }
+
+            return {
+              marketStories: hasMarketMatch
+                ? prev.marketStories.map(patchStory)
+                : prev.marketStories,
+              tickerNewsBySymbol: hasTickerMatch
+                ? nextTickerNewsBySymbol
+                : prev.tickerNewsBySymbol,
+              loadingStorySummaryById: {
+                ...prev.loadingStorySummaryById,
+                [storyId]: false,
+              },
+              storySummaryErrorById: {
+                ...prev.storySummaryErrorById,
+                [storyId]: null,
+              },
+            };
+          });
         } catch (err) {
           set((prev) => ({
             loadingStorySummaryById: {
@@ -857,7 +898,7 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
       const validated = ByokLlmConfigSchema.parse(config);
       const clearable = currentProvider as ClearableNewsProvider;
       if (typeof clearable.clearCache === 'function') {
-        clearable.clearCache('market');
+        clearable.clearCache();
       }
       set({ byokLlmConfig: validated });
     },

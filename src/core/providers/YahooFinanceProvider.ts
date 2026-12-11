@@ -65,7 +65,7 @@ const YahooSearchResponseSchema = z.object({
 
 const YAHOO_TIMEFRAME_MAP: Record<
   Timeframe,
-  { interval: string; range: string }
+  { interval: '15m' | '60m' | '1d'; range: string }
 > = {
   '15m': { interval: '15m', range: '1mo' },
   '1h': { interval: '60m', range: '3mo' },
@@ -185,12 +185,13 @@ export class YahooFinanceProvider implements MarketDataProvider {
       throw new Error(`Yahoo Finance returned no quote result for ${ticker}`);
     }
 
-    return this.extractQuoteFromResult(ticker, result);
+    return this.extractQuoteFromResult(ticker, result, '1d');
   }
 
   private extractQuoteFromResult(
     ticker: string,
-    result: z.infer<typeof YahooChartResultSchema>
+    result: z.infer<typeof YahooChartResultSchema>,
+    interval: '1d' | '15m' | '60m' = '1d'
   ): TickerQuote {
     const { meta } = result;
     const quoteIndicator = result.indicators?.quote?.[0];
@@ -199,9 +200,50 @@ export class YahooFinanceProvider implements MarketDataProvider {
     const latestValidOpen = findLatestPositive(quoteIndicator?.open);
 
     const price = round2(meta.regularMarketPrice);
-    const previousClose = round2(
-      meta.chartPreviousClose ?? meta.previousClose ?? price
-    );
+    let rawPreviousClose: number | undefined;
+    if (
+      typeof meta.previousClose === 'number' &&
+      Number.isFinite(meta.previousClose) &&
+      meta.previousClose > 0
+    ) {
+      rawPreviousClose = meta.previousClose;
+    } else if (interval === '1d') {
+      const closes = quoteIndicator?.close ?? [];
+      const timestamps = result.timestamp ?? [];
+      const validDailyBars: Array<{ close: number; timestamp: number | null }> = [];
+      for (let i = 0; i < closes.length; i += 1) {
+        const closeVal = closes[i];
+        if (typeof closeVal === 'number' && Number.isFinite(closeVal) && closeVal > 0) {
+          const tsVal = timestamps[i];
+          validDailyBars.push({
+            close: closeVal,
+            timestamp: typeof tsVal === 'number' && Number.isFinite(tsVal) ? tsVal : null,
+          });
+        }
+      }
+      if (validDailyBars.length >= 2) {
+        const lastBar = validDailyBars[validDailyBars.length - 1]!;
+        const prevBar = validDailyBars[validDailyBars.length - 2]!;
+        const regTime = meta.regularMarketTime;
+        const isRegularMarketNewerDay =
+          typeof regTime === 'number' &&
+          Number.isFinite(regTime) &&
+          lastBar.timestamp !== null &&
+          Math.floor(regTime / 86400) > Math.floor(lastBar.timestamp / 86400);
+        rawPreviousClose = isRegularMarketNewerDay ? lastBar.close : prevBar.close;
+      }
+    }
+
+    if (rawPreviousClose === undefined) {
+      rawPreviousClose =
+        typeof meta.chartPreviousClose === 'number' &&
+        Number.isFinite(meta.chartPreviousClose) &&
+        meta.chartPreviousClose > 0
+          ? meta.chartPreviousClose
+          : price;
+    }
+
+    const previousClose = round2(rawPreviousClose);
     const change = round2(price - previousClose);
     const changePercent =
       previousClose > 0 ? round2(((price - previousClose) / previousClose) * 100) : 0;
@@ -243,9 +285,9 @@ export class YahooFinanceProvider implements MarketDataProvider {
     const rawJson = await response.json();
     const parsed = YahooChartResponseSchema.parse(rawJson);
     const result = parsed.chart.result?.[0];
-    if (result) {
+    if (result && interval === '1d') {
       try {
-        const extractedQuote = this.extractQuoteFromResult(ticker, result);
+        const extractedQuote = this.extractQuoteFromResult(ticker, result, interval);
         this.recentCandleQuotes.set(ticker, {
           quote: extractedQuote,
           expiresAt: Date.now() + 10_000,

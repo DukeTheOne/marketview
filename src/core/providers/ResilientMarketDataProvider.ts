@@ -71,6 +71,7 @@ export class ResilientMarketDataProvider implements MarketDataProvider {
 
   public async getCandles(options: CandleQueryOptions): Promise<OHLCVCandle[]> {
     const key = `${options.ticker.trim().toUpperCase()}:${options.timeframe}:${options.limit ?? 120}`;
+    let firstErr: unknown = null;
     try {
       const candles = await this.primary.getCandles(options);
       if (candles.length > 0) {
@@ -78,8 +79,14 @@ export class ResilientMarketDataProvider implements MarketDataProvider {
         this.lastGoodCandles.set(key, candles);
         return candles;
       }
-    } catch {
       if (this.hasPrimaryCandlesSucceeded) {
+        const lastGood = this.lastGoodCandles.get(key);
+        return lastGood && lastGood.length > 0 ? lastGood : [];
+      }
+    } catch (err) {
+      firstErr = err;
+      if (this.hasPrimaryCandlesSucceeded) {
+        let retryErr: unknown = null;
         try {
           await new Promise((resolve) => globalThis.setTimeout(resolve, 250));
           const retryCandles = await this.primary.getCandles(options);
@@ -87,9 +94,16 @@ export class ResilientMarketDataProvider implements MarketDataProvider {
             this.lastGoodCandles.set(key, retryCandles);
             return retryCandles;
           }
-        } catch {
-          // Check lastGoodCandles below
+          const lastGood = this.lastGoodCandles.get(key);
+          return lastGood && lastGood.length > 0 ? lastGood : [];
+        } catch (rErr) {
+          retryErr = rErr;
         }
+        const lastGood = this.lastGoodCandles.get(key);
+        if (lastGood && lastGood.length > 0) {
+          return lastGood;
+        }
+        throw retryErr ?? firstErr;
       }
     }
     const lastGood = this.lastGoodCandles.get(key);

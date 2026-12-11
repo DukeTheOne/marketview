@@ -146,4 +146,67 @@ describe('Trade Journal Headless Schemas & Pure Analytics (TC-M4-03)', () => {
     await store2.getState().deleteTrade(trade.id);
     expect(store2.getState().trades.length).toBe(0);
   });
+
+  it('excludes malformed CLOSED trades without exitPrice from closedTrades and preserves break-even trades (AUD-015)', () => {
+    const trades = [
+      TradeEntrySchema.parse({
+        id: 't-win',
+        ticker: 'AAPL',
+        side: 'BUY',
+        status: 'CLOSED',
+        entryTimestamp: 1729728000,
+        entryPrice: 100,
+        quantity: 10,
+        exitPrice: 110,
+        createdAt: 1729728000,
+        updatedAt: 1729728000,
+      }), // +$100
+      TradeEntrySchema.parse({
+        id: 't-breakeven',
+        ticker: 'MSFT',
+        side: 'BUY',
+        status: 'CLOSED',
+        entryTimestamp: 1729728000,
+        entryPrice: 200,
+        quantity: 10,
+        exitPrice: 200,
+        createdAt: 1729728000,
+        updatedAt: 1729728000,
+      }), // $0
+      TradeEntrySchema.parse({
+        id: 't-loss',
+        ticker: 'NVDA',
+        side: 'BUY',
+        status: 'CLOSED',
+        entryTimestamp: 1729728000,
+        entryPrice: 100,
+        quantity: 10,
+        exitPrice: 95,
+        createdAt: 1729728000,
+        updatedAt: 1729728000,
+      }), // -$50
+      TradeEntrySchema.parse({
+        id: 't-malformed-closed',
+        ticker: 'TSLA',
+        side: 'BUY',
+        status: 'CLOSED',
+        entryTimestamp: 1729728000,
+        entryPrice: 250,
+        quantity: 10,
+        createdAt: 1729728000,
+        updatedAt: 1729728000,
+      }), // malformed CLOSED without exitPrice
+    ];
+
+    const summary = calculateJournalSummary(trades);
+    expect(summary.totalTrades).toBe(4);
+    expect(summary.openTrades).toBe(0);
+    expect(summary.closedTrades).toBe(3);
+    expect(summary.winCount).toBe(1);
+    expect(summary.lossCount).toBe(1);
+    expect(summary.winRatePercent).toBe(33.3);
+    expect(summary.totalRealizedPnL).toBe(50);
+    expect(summary.averageWin).toBe(100);
+    expect(summary.averageLoss).toBe(50);
+  });
 });

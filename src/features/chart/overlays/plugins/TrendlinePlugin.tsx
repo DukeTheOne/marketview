@@ -59,15 +59,19 @@ function TrendlineAnnotationComponent({
     return null;
   }
 
-  // Calculate ray extension if enabled
-  let lineX2 = p2.x;
-  let lineY2 = p2.y;
+  // Calculate ray extension if enabled; normalize RTL rays so they start at the leftmost anchor
+  const isRightToLeftExtended = payload.extendRight && p2.x < p1.x;
+  const startPt = isRightToLeftExtended ? p2 : p1;
+  const endPt = isRightToLeftExtended ? p1 : p2;
 
-  if (payload.extendRight && p2.x !== p1.x) {
-    const targetX = Math.max(p2.x, 3000);
-    const slope = (p2.y - p1.y) / (p2.x - p1.x);
+  let lineX2 = endPt.x;
+  let lineY2 = endPt.y;
+
+  if (payload.extendRight && endPt.x !== startPt.x) {
+    const targetX = Math.max(endPt.x, 3000);
+    const slope = (endPt.y - startPt.y) / (endPt.x - startPt.x);
     lineX2 = targetX;
-    lineY2 = p1.y + slope * (targetX - p1.x);
+    lineY2 = startPt.y + slope * (targetX - startPt.x);
   }
 
   // Midpoint for metric badge
@@ -283,8 +287,8 @@ function TrendlineAnnotationComponent({
       <svg className="absolute inset-0 h-full w-full overflow-visible">
         {/* Wide Invisible Hitbox for Easy Selection & Dragging */}
         <line
-          x1={p1.x}
-          y1={p1.y}
+          x1={startPt.x}
+          y1={startPt.y}
           x2={lineX2}
           y2={lineY2}
           stroke="transparent"
@@ -299,8 +303,8 @@ function TrendlineAnnotationComponent({
 
         {/* Visible Projected Line */}
         <line
-          x1={p1.x}
-          y1={p1.y}
+          x1={startPt.x}
+          y1={startPt.y}
           x2={lineX2}
           y2={lineY2}
           stroke={payload.color}
@@ -313,8 +317,8 @@ function TrendlineAnnotationComponent({
         {/* Selected Glowing Outline */}
         {isSelected && (
           <line
-            x1={p1.x}
-            y1={p1.y}
+            x1={startPt.x}
+            y1={startPt.y}
             x2={lineX2}
             y2={lineY2}
             stroke={payload.color}

@@ -2,7 +2,12 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ALLOWED_NEWS_FEEDS, TICKER_SYMBOL_REGEX } from '../api/news-shared.mjs';
+import {
+  ALLOWED_NEWS_FEEDS,
+  setBoundedCache,
+  TICKER_SYMBOL_REGEX,
+  touchBoundedCache,
+} from '../api/news-shared.mjs';
 import { createNewsProxyHandler } from '../api/news.mjs';
 
 export { ALLOWED_NEWS_FEEDS, TICKER_SYMBOL_REGEX };
@@ -55,7 +60,12 @@ export const MIME_TYPES = {
  * @returns {string | null}
  */
 export function rewriteYahooProxyPath(rawUrl) {
-  if (!rawUrl || !rawUrl.startsWith('/api/yahoo')) {
+  if (
+    !rawUrl ||
+    (rawUrl !== '/api/yahoo' &&
+      !rawUrl.startsWith('/api/yahoo/') &&
+      !rawUrl.startsWith('/api/yahoo?'))
+  ) {
     return null;
   }
   const stripped = rawUrl.slice('/api/yahoo'.length);
@@ -134,6 +144,9 @@ export function getYahooCacheTtlMs(upstreamPath) {
  *   distDir?: string;
  *   port?: number;
  *   fetchImpl?: typeof fetch;
+ *   maxYahooCacheEntries?: number;
+ *   maxMacroCacheEntries?: number;
+ *   macroTtlMs?: number;
  * }} [options]
  */
 export function createMarketViewServer(options = {}) {
@@ -143,11 +156,13 @@ export function createMarketViewServer(options = {}) {
 
   /** @type {Map<string, { body: string; status: number; contentType: string; timestamp: number; ttlMs: number }>} */
   const responseCache = new Map();
+  const maxYahooCacheEntries = Number(options.maxYahooCacheEntries ?? 250);
   /** @type {Map<string, Promise<{ body: string; status: number; contentType: string }>>} */
   const inFlightRequests = new Map();
 
   /** @type {Map<string, { body: string; timestamp: number }>} */
   const macroCache = new Map();
+  const maxMacroCacheEntries = Number(options.maxMacroCacheEntries ?? 64);
   /** @type {Map<string, Promise<string>>} */
   const macroInFlight = new Map();
   const macroTtlMs = Number(options.macroTtlMs ?? MACRO_TTL_MS);
@@ -157,6 +172,7 @@ export function createMarketViewServer(options = {}) {
     feedTtlMs: options.newsFeedTtlMs,
     tickerTtlMs: options.newsTickerTtlMs,
     curateTtlMs: options.newsCurateTtlMs,
+    maxCacheEntries: options.newsMaxCacheEntries,
     env: options.env,
   });
 
@@ -205,6 +221,7 @@ export function createMarketViewServer(options = {}) {
     const now = Date.now();
     const cached = responseCache.get(upstreamPath);
     if (cached && now - cached.timestamp < cached.ttlMs) {
+      touchBoundedCache(responseCache, upstreamPath);
       res.writeHead(cached.status, {
         'Content-Type': cached.contentType,
         'Cache-Control': 'public, max-age=10, stale-while-revalidate=45',
@@ -225,13 +242,20 @@ export function createMarketViewServer(options = {}) {
     try {
       const result = await requestPromise;
       const ttlMs = getYahooCacheTtlMs(upstreamPath);
-      responseCache.set(upstreamPath, {
-        body: result.body,
-        status: result.status,
-        contentType: result.contentType,
-        timestamp: Date.now(),
-        ttlMs,
-      });
+      const writeNow = Date.now();
+      setBoundedCache(
+        responseCache,
+        upstreamPath,
+        {
+          body: result.body,
+          status: result.status,
+          contentType: result.contentType,
+          timestamp: writeNow,
+          ttlMs,
+        },
+        maxYahooCacheEntries,
+        (v) => writeNow - v.timestamp >= v.ttlMs,
+      );
 
       res.writeHead(result.status, {
         'Content-Type': result.contentType,
@@ -298,6 +322,7 @@ export function createMarketViewServer(options = {}) {
     const now = Date.now();
     const cached = macroCache.get(seriesId);
     if (cached && now - cached.timestamp < macroTtlMs) {
+      touchBoundedCache(macroCache, seriesId);
       res.writeHead(200, {
         'Content-Type': 'text/csv; charset=utf-8',
         'Cache-Control': 's-maxage=3600, stale-while-revalidate=86400',
@@ -317,10 +342,17 @@ export function createMarketViewServer(options = {}) {
 
     try {
       const body = await requestPromise;
-      macroCache.set(seriesId, {
-        body,
-        timestamp: Date.now(),
-      });
+      const writeNow = Date.now();
+      setBoundedCache(
+        macroCache,
+        seriesId,
+        {
+          body,
+          timestamp: writeNow,
+        },
+        maxMacroCacheEntries,
+        (v) => writeNow - v.timestamp >= macroTtlMs,
+      );
 
       res.writeHead(200, {
         'Content-Type': 'text/csv; charset=utf-8',
@@ -350,13 +382,44 @@ export function createMarketViewServer(options = {}) {
   }
 
   async function handleStaticOrSpa(req, res) {
-    const parsedUrl = new URL(req.url || '/', 'http://localhost');
-    const decodedPathname = decodeURIComponent(parsedUrl.pathname);
+    const rawUrl = req.url || '/';
+    let parsedUrl;
+    let decodedPathname;
+    let decodedRawPathname;
+    try {
+      parsedUrl = new URL(rawUrl, 'http://localhost');
+      decodedPathname = decodeURIComponent(parsedUrl.pathname);
+      const rawPathMatch = rawUrl.match(/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*)?([^?#]*)/);
+      const rawPathname = rawPathMatch ? rawPathMatch[1] || '/' : '/';
+      decodedRawPathname = decodeURIComponent(rawPathname);
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
+
+    if (decodedPathname.includes('\0') || decodedRawPathname.includes('\0')) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
+
+    // Check raw decoded path before WHATWG URL dot-segment clamping so `/%2e%2e/...` escapes are 403
+    const rawRelativePath = decodedRawPathname.replace(/^\/+/, '');
+    const rawCandidatePath = path.resolve(distDir, rawRelativePath || 'index.html');
+    const rawRel = path.relative(distDir, rawCandidatePath);
+
     const relativePath = decodedPathname.replace(/^\/+/, '');
     const candidatePath = path.resolve(distDir, relativePath || 'index.html');
 
-    // Prevent path traversal outside distDir
-    if (!candidatePath.startsWith(distDir)) {
+    // Prevent path traversal outside distDir (including sibling-prefix directories)
+    const rel = path.relative(distDir, candidatePath);
+    if (
+      rawRel.startsWith('..') ||
+      path.isAbsolute(rawRel) ||
+      rel.startsWith('..') ||
+      path.isAbsolute(rel)
+    ) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Forbidden');
       return;
@@ -395,27 +458,36 @@ export function createMarketViewServer(options = {}) {
   }
 
   const server = http.createServer(async (req, res) => {
-    const rawUrl = req.url || '/';
-    if (isNewsProxyRequest(rawUrl)) {
-      await newsProxy(req, res);
-      return;
+    try {
+      const rawUrl = req.url || '/';
+      if (isNewsProxyRequest(rawUrl)) {
+        await newsProxy(req, res);
+        return;
+      }
+
+      const macroRequest = parseMacroProxyRequest(rawUrl);
+
+      if (macroRequest !== null) {
+        await handleMacroProxy(req, res, macroRequest);
+        return;
+      }
+
+      const upstreamYahooPath = rewriteYahooProxyPath(rawUrl);
+
+      if (upstreamYahooPath !== null) {
+        await handleYahooProxy(req, res, upstreamYahooPath);
+        return;
+      }
+
+      await handleStaticOrSpa(req, res);
+    } catch {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Internal Server Error');
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
     }
-
-    const macroRequest = parseMacroProxyRequest(rawUrl);
-
-    if (macroRequest !== null) {
-      await handleMacroProxy(req, res, macroRequest);
-      return;
-    }
-
-    const upstreamYahooPath = rewriteYahooProxyPath(rawUrl);
-
-    if (upstreamYahooPath !== null) {
-      await handleYahooProxy(req, res, upstreamYahooPath);
-      return;
-    }
-
-    await handleStaticOrSpa(req, res);
   });
 
   Object.assign(server, {

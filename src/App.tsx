@@ -37,12 +37,12 @@ import {
   StockDetailSplitPanel,
 } from './features/chart/DailySessionSplitView';
 import { ChartToolbar } from './features/chart/overlays/ChartToolbar';
-import { OverlayCanvas } from './features/chart/overlays/OverlayCanvas';
+import { OverlayCanvasCore } from './features/chart/overlays/OverlayCanvasCore';
 import { InfoHubView } from './features/info/InfoHubView';
 import { NewsDashboardView } from './features/news/NewsDashboardView';
 import { useCloudSync } from './features/workspace/useCloudSync';
 import { useWorkspaceShortcuts } from './features/workspace/useWorkspaceShortcuts';
-import { TopHeaderBar } from './ui/layout/TopHeaderBar';
+import { TopHeaderBarCore } from './ui/layout/TopHeaderBarCore';
 import { loadLocalLlmConfig } from './ui/news/localLlmSettings';
 import type { ProviderMode } from './ui/providers/ProviderSettingsPopover';
 import { WatchlistSidebar } from './ui/watchlist/WatchlistSidebar';
@@ -137,6 +137,13 @@ export function App() {
   const [activeViewMode, setActiveViewMode] = useState<WorkspaceViewMode>('historical');
   const lastChartViewModeRef = useRef<'historical' | 'daily_1d'>('historical');
   const [isSplitPanelOpen, setIsSplitPanelOpen] = useState(false);
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia('(max-width: 1023px)').matches;
+  });
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isHydrated, setIsHydrated] = useState(false);
   const isHydratedRef = useRef(false);
 
@@ -336,6 +343,25 @@ export function App() {
   ]);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mql = window.matchMedia('(max-width: 1023px)');
+    const handleChange = (e: MediaQueryListEvent) => {
+      setIsNarrowViewport(e.matches);
+      if (!e.matches) {
+        setIsMobileSidebarOpen(false);
+      }
+    };
+    setIsNarrowViewport(mql.matches);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handleChange);
+      return () => mql.removeEventListener('change', handleChange);
+    }
+    return undefined;
+  }, []);
+
+  useEffect(() => {
     if (activeViewMode === 'historical' || activeViewMode === 'daily_1d') {
       lastChartViewModeRef.current = activeViewMode;
     }
@@ -454,6 +480,29 @@ export function App() {
     [marketStore, newsStore]
   );
 
+  const handleToggleSidebar = useCallback(() => {
+    if (isNarrowViewport) {
+      setIsMobileSidebarOpen((prev) => !prev);
+      return;
+    }
+    const current = preferencesStore.getState().preferences.isSidebarCollapsed;
+    void preferencesStore.getState().updatePreferences({
+      isSidebarCollapsed: !current,
+    });
+  }, [isNarrowViewport, preferencesStore]);
+
+  const handleOpenSidebarForSearch = useCallback(() => {
+    if (isNarrowViewport) {
+      setIsMobileSidebarOpen(true);
+      return;
+    }
+    if (preferencesStore.getState().preferences.isSidebarCollapsed) {
+      void preferencesStore.getState().updatePreferences({
+        isSidebarCollapsed: false,
+      });
+    }
+  }, [isNarrowViewport, preferencesStore]);
+
   // Minimalist Keyboard-First Workflow Shortcuts
   useWorkspaceShortcuts({
     activeViewMode,
@@ -467,16 +516,21 @@ export function App() {
     onExitMacroView: handleExitMacroView,
     onToggleNewsView: handleToggleNewsView,
     onExitNewsView: handleEscapeNewsView,
+    isMobileSidebarOpen,
+    onCloseMobileSidebar: () => setIsMobileSidebarOpen(false),
+    onToggleSidebar: handleToggleSidebar,
+    onOpenSidebarForSearch: handleOpenSidebarForSearch,
   });
 
   useEffect(() => {
+    if (!isHydrated) return;
     const selectedList =
       watchlistStore.getState().watchlists.find((w) => w.id === activeWatchlistId) ??
       watchlistStore.getState().watchlists[0];
     if (selectedList && selectedList.tickers.length > 0) {
       void marketStore.getState().refreshQuotes(selectedList.tickers);
     }
-  }, [activeWatchlistId, watchlistStore, marketStore]);
+  }, [activeWatchlistId, isHydrated, watchlistStore, marketStore]);
 
   const handleSelectProviderMode = (
     nextMode: ProviderMode,
@@ -498,11 +552,13 @@ export function App() {
       finnhubApiKey: resolvedKey,
     });
     const nextProvider = createConfiguredProvider(nextMode, resolvedKey);
-    void marketStore.getState().setProvider(nextProvider);
     setFocusRevision((rev) => rev + 1);
 
     const currentTickers = activeWatchlist?.tickers ?? [activeTicker];
-    void marketStore.getState().refreshQuotes(currentTickers);
+    void marketStore
+      .getState()
+      .setProvider(nextProvider)
+      .then(() => marketStore.getState().refreshQuotes(currentTickers));
 
     if (cloudSync.authSession) {
       setTimeout(() => void cloudSync.handleSyncNow(), 300);
@@ -529,7 +585,7 @@ export function App() {
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
-      <TopHeaderBar
+      <TopHeaderBarCore
         activeTicker={activeTicker}
         activeTimeframe={activeTimeframe}
         activeViewMode={activeViewMode}
@@ -583,12 +639,12 @@ export function App() {
             firebaseProjectId: config.projectId,
           });
         }}
-        isSidebarCollapsed={savedPreferences.isSidebarCollapsed}
-        onToggleSidebar={() => {
-          void preferencesStore.getState().updatePreferences({
-            isSidebarCollapsed: !savedPreferences.isSidebarCollapsed,
-          });
-        }}
+        isSidebarCollapsed={
+          isNarrowViewport
+            ? !isMobileSidebarOpen
+            : savedPreferences.isSidebarCollapsed
+        }
+        onToggleSidebar={handleToggleSidebar}
         onSelectProviderMode={handleSelectProviderMode}
         onChangePollInterval={(sec) => {
           void preferencesStore
@@ -628,6 +684,9 @@ export function App() {
           quotesByTicker={quotesByTicker}
           searchResults={searchResults}
           isCollapsed={savedPreferences.isSidebarCollapsed}
+          responsiveOverlay={true}
+          isMobileOverlayOpen={isMobileSidebarOpen}
+          onCloseMobileOverlay={() => setIsMobileSidebarOpen(false)}
           onSearchTickers={(q) => marketStore.getState().searchTickers(q)}
           onSelectWatchlist={(id) => {
             watchlistStore.getState().selectWatchlist(id);
@@ -642,8 +701,10 @@ export function App() {
             await watchlistStore.getState().renameWatchlist(id, newName);
           }}
           onDeleteWatchlist={async (id) => {
-            await watchlistStore.getState().deleteWatchlist(id);
-            await preferencesStore.getState().recordTombstone(id);
+            const deleted = await watchlistStore.getState().deleteWatchlist(id);
+            if (deleted) {
+              await preferencesStore.getState().recordTombstone(id);
+            }
           }}
           onAddTicker={async (watchlistId, ticker) => {
             await watchlistStore.getState().addTicker(watchlistId, ticker);
@@ -698,6 +759,7 @@ export function App() {
               quotesByTicker={quotesByTicker}
               isLoading={isLoadingCandles}
               showSplitPanel={false}
+              minimalistMode={true}
               onBackToHistoricalChart={() => setActiveViewMode('historical')}
               newsStore={newsStore}
               finnhubApiKey={savedPreferences.finnhubApiKey}
@@ -729,7 +791,7 @@ export function App() {
                       annotationStore.getState().setActiveTool(tool);
                     }}
                   />
-                  <OverlayCanvas
+                  <OverlayCanvasCore
                     hostContext={hostContext}
                     annotations={annotations}
                     activeTool={activeTool}

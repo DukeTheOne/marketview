@@ -46,6 +46,23 @@ export function NewsAiSettingsModal({
     setModel(byokConfig.model);
   }, [byokConfig, isOpen]);
 
+  useEffect(() => {
+    if (!isOpen || typeof globalThis.addEventListener !== 'function') {
+      return;
+    }
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    globalThis.addEventListener('keydown', handleEscape, true);
+    return () => {
+      globalThis.removeEventListener?.('keydown', handleEscape, true);
+    };
+  }, [isOpen, onClose]);
+
   if (!isOpen) {
     return null;
   }

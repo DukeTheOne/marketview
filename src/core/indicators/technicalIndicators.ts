@@ -618,6 +618,24 @@ export function findSurroundingCandles<T extends { timestamp: number }>(
   };
 }
 
+const US_EXCHANGE_UTC_SHIFT_SEC = 5 * 3600; // EST baseline; keeps 09:30 UTC tests AND 04:00-20:00 ET US sessions on day D
+
+/**
+ * Maps a Unix timestamp (seconds UTC) to an exchange trading-day bucket index.
+ * Preserves exact 00:00 UTC daily candles on their UTC day while shifting non-midnight
+ * timestamps by -5h UTC so US extended-hours bars (up to 04:59 UTC / 23:59 EST)
+ * join the correct US trading day instead of spilling across UTC midnight.
+ */
+export function toTradingDayBucket(
+  timestampSec: number,
+  isDailyCandle = false
+): number {
+  if (isDailyCandle && timestampSec % 86400 === 0) {
+    return Math.floor(timestampSec / 86400);
+  }
+  return Math.floor((timestampSec - US_EXCHANGE_UTC_SHIFT_SEC) / 86400);
+}
+
 /**
  * Synthesizes sub-bar intraday price coordinates across the chart's daily bars.
  * For dates with actual 15-minute intraday candles, maps them across [-0.42, +0.42] offset.
@@ -641,7 +659,7 @@ export function buildIntradayPricePoints(
   const intradayByDayBucket = new Map<number, OHLCVCandle[]>();
 
   for (const candle of sortedIntraday) {
-    const bucket = Math.floor(candle.timestamp / 86400);
+    const bucket = toTradingDayBucket(candle.timestamp, false);
     const existing = intradayByDayBucket.get(bucket);
     if (existing) {
       existing.push(candle);
@@ -653,7 +671,7 @@ export function buildIntradayPricePoints(
   const points: IntradayPricePoint[] = [];
 
   for (const d of sortedDaily) {
-    const dayBucket = Math.floor(d.timestamp / 86400);
+    const dayBucket = toTradingDayBucket(d.timestamp, true);
     const dayIntraday = intradayByDayBucket.get(dayBucket);
 
     if (dayIntraday && dayIntraday.length >= 2) {
@@ -662,25 +680,21 @@ export function buildIntradayPricePoints(
         const intra = dayIntraday[k]!;
         const rawOffset = ((k / (K - 1)) - 0.5) * 0.84;
         const intraDayOffset = Math.round(rawOffset * 10000) / 10000;
-        points.push(
-          IntradayPricePointSchema.parse({
-            dailyTimestamp: d.timestamp,
-            timestamp: intra.timestamp,
-            intraDayOffset,
-            price: round2(intra.close),
-          })
-        );
+        points.push({
+          dailyTimestamp: d.timestamp,
+          timestamp: intra.timestamp,
+          intraDayOffset,
+          price: Math.max(0, round2(intra.close)),
+        });
       }
     } else if (dayIntraday && dayIntraday.length === 1) {
       const intra = dayIntraday[0]!;
-      points.push(
-        IntradayPricePointSchema.parse({
-          dailyTimestamp: d.timestamp,
-          timestamp: intra.timestamp,
-          intraDayOffset: 0,
-          price: round2(intra.close),
-        })
-      );
+      points.push({
+        dailyTimestamp: d.timestamp,
+        timestamp: intra.timestamp,
+        intraDayOffset: 0,
+        price: Math.max(0, round2(intra.close)),
+      });
     } else {
       // Fallback 4-point intra-day OHLC path across [-0.42, -0.14, +0.14, +0.42]
       const offsets = [-0.42, -0.14, 0.14, 0.42];
@@ -690,14 +704,12 @@ export function buildIntradayPricePoints(
           : [d.open, d.high, d.low, d.close];
 
       for (let idx = 0; idx < 4; idx++) {
-        points.push(
-          IntradayPricePointSchema.parse({
-            dailyTimestamp: d.timestamp,
-            timestamp: d.timestamp,
-            intraDayOffset: offsets[idx]!,
-            price: round2(prices[idx]!),
-          })
-        );
+        points.push({
+          dailyTimestamp: d.timestamp,
+          timestamp: d.timestamp,
+          intraDayOffset: offsets[idx]!,
+          price: Math.max(0, round2(prices[idx]!)),
+        });
       }
     }
   }

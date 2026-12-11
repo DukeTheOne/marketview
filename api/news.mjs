@@ -36,11 +36,15 @@ import {
   SEC_COMPANY_TICKERS_TTL_MS,
   SEC_EDGAR_SEARCH_URL,
   SEC_EDGAR_USER_AGENT,
+  setBoundedCache,
   STORY_SUMMARY_TTL_MS,
+  touchBoundedCache,
   VALID_TAB_IDS,
   validateArticleFetchUrl,
   validateLlmBaseUrl,
   validateTickerSymbol,
+  escapeRegExpLiteral,
+  buildSafeTickerMentionRegex,
 } from './news-shared.mjs';
 
 export {
@@ -60,9 +64,13 @@ export {
   getServerLlmStatus,
   parseNewsRssXml,
   resolveNewsRoute,
+  setBoundedCache,
+  touchBoundedCache,
   validateArticleFetchUrl,
   validateLlmBaseUrl,
   validateTickerSymbol,
+  escapeRegExpLiteral,
+  buildSafeTickerMentionRegex,
 } from './news-shared.mjs';
 
 function sendJson(res, status, payload, extraHeaders = {}) {
@@ -237,6 +245,38 @@ export function createNewsProxyHandler(options = {}) {
     options.articleTimeoutMs ?? ARTICLE_FETCH_TIMEOUT_MS
   );
   const feedTimeoutMs = Number(options.feedTimeoutMs ?? FEED_FETCH_TIMEOUT_MS);
+
+  const maxCacheOverride =
+    typeof options.maxCacheEntries === 'number' &&
+    Number.isFinite(options.maxCacheEntries) &&
+    options.maxCacheEntries > 0
+      ? options.maxCacheEntries
+      : null;
+  const maxCacheConfig =
+    options.maxCacheEntries && typeof options.maxCacheEntries === 'object'
+      ? options.maxCacheEntries
+      : {};
+  const maxTickerCacheEntries = Number(
+    options.maxTickerCacheEntries ?? maxCacheConfig.ticker ?? maxCacheOverride ?? 500
+  );
+  const maxEarningsCacheEntries = Number(
+    options.maxEarningsCacheEntries ?? maxCacheConfig.earnings ?? maxCacheOverride ?? 500
+  );
+  const maxCurateCacheEntries = Number(
+    options.maxCurateCacheEntries ?? maxCacheConfig.curate ?? maxCacheOverride ?? 200
+  );
+  const maxArticleExtractCacheEntries = Number(
+    options.maxArticleExtractCacheEntries ??
+      maxCacheConfig.articleExtract ??
+      maxCacheOverride ??
+      250
+  );
+  const maxStorySummaryCacheEntries = Number(
+    options.maxStorySummaryCacheEntries ??
+      maxCacheConfig.storySummary ??
+      maxCacheOverride ??
+      500
+  );
 
   /** @type {{ payload: any; timestamp: number } | null} */
   let feedCache = null;
@@ -440,6 +480,7 @@ export function createNewsProxyHandler(options = {}) {
     const now = Date.now();
     const cached = tickerCache.get(symbol);
     if (cached && now - cached.timestamp < tickerTtlMs) {
+      touchBoundedCache(tickerCache, symbol);
       return sendJson(res, 200, cached.payload, {
         'Cache-Control': FEED_CACHE_CONTROL_HEADER,
         'X-MarketView-Cache': 'HIT',
@@ -456,7 +497,14 @@ export function createNewsProxyHandler(options = {}) {
 
     try {
       const payload = await requestPromise;
-      tickerCache.set(symbol, { payload, timestamp: Date.now() });
+      const writeNow = Date.now();
+      setBoundedCache(
+        tickerCache,
+        symbol,
+        { payload, timestamp: writeNow },
+        maxTickerCacheEntries,
+        (entry) => writeNow - entry.timestamp >= tickerTtlMs
+      );
       return sendJson(res, 200, payload, {
         'Cache-Control': FEED_CACHE_CONTROL_HEADER,
         'X-MarketView-Cache': 'MISS',
@@ -604,6 +652,7 @@ export function createNewsProxyHandler(options = {}) {
     const now = Date.now();
     const cached = earningsCache.get(symbol);
     if (cached && now - cached.timestamp < earningsTtlMs) {
+      touchBoundedCache(earningsCache, symbol);
       return sendJson(res, 200, cached.payload, {
         'Cache-Control': EARNINGS_CACHE_CONTROL_HEADER,
         'X-MarketView-Cache': 'HIT',
@@ -620,7 +669,14 @@ export function createNewsProxyHandler(options = {}) {
 
     try {
       const payload = await requestPromise;
-      earningsCache.set(symbol, { payload, timestamp: Date.now() });
+      const writeNow = Date.now();
+      setBoundedCache(
+        earningsCache,
+        symbol,
+        { payload, timestamp: writeNow },
+        maxEarningsCacheEntries,
+        (entry) => writeNow - entry.timestamp >= earningsTtlMs
+      );
       return sendJson(res, 200, payload, {
         'Cache-Control': EARNINGS_CACHE_CONTROL_HEADER,
         'X-MarketView-Cache': 'MISS',
@@ -806,7 +862,11 @@ export function createNewsProxyHandler(options = {}) {
           fetchImpl,
           articleExtractCache,
           articleExtractInFlight,
-          { ttlMs: articleExtractTtlMs, timeoutMs: articleTimeoutMs }
+          {
+            ttlMs: articleExtractTtlMs,
+            timeoutMs: articleTimeoutMs,
+            maxCacheEntries: maxArticleExtractCacheEntries,
+          }
         )
       )
     );
@@ -893,7 +953,13 @@ export function createNewsProxyHandler(options = {}) {
       typeof body.catalyst === 'string' ? body.catalyst : 'sector_trend';
     const sectors = Array.isArray(body.sectors) ? body.sectors : ['macro_policy'];
     const relatedTickers = Array.isArray(body.relatedTickers)
-      ? body.relatedTickers
+      ? Array.from(
+          new Set(
+            body.relatedTickers
+              .map((t) => (typeof t === 'string' ? validateTickerSymbol(t) : null))
+              .filter(Boolean)
+          )
+        ).slice(0, 12)
       : [];
     const sources = Array.isArray(body.sources) ? body.sources : [];
     const rssSummary = typeof body.rssSummary === 'string' ? body.rssSummary : '';
@@ -906,7 +972,11 @@ export function createNewsProxyHandler(options = {}) {
       fetchImpl,
       articleExtractCache,
       articleExtractInFlight,
-      { ttlMs: articleExtractTtlMs, timeoutMs: articleTimeoutMs }
+      {
+        ttlMs: articleExtractTtlMs,
+        timeoutMs: articleTimeoutMs,
+        maxCacheEntries: maxArticleExtractCacheEntries,
+      }
     );
 
     const { isByok, llmConfig } = resolvedLlm;
@@ -970,12 +1040,27 @@ export function createNewsProxyHandler(options = {}) {
       };
     };
 
+    const sendSummaryFailure = (err) =>
+      sendJson(
+        res,
+        500,
+        {
+          error: 'Failed to generate story summary',
+          message: err instanceof Error ? err.message : String(err),
+        },
+        { 'Cache-Control': 'no-store' }
+      );
+
     if (isByok) {
-      const payload = await buildSummaryPayload();
-      return sendJson(res, 200, payload, {
-        'Cache-Control': 'no-store',
-        'X-MarketView-Cache': 'BYPASS',
-      });
+      try {
+        const payload = await buildSummaryPayload();
+        return sendJson(res, 200, payload, {
+          'Cache-Control': 'no-store',
+          'X-MarketView-Cache': 'BYPASS',
+        });
+      } catch (err) {
+        return sendSummaryFailure(err);
+      }
     }
 
     const cacheKey = buildStorySummaryCacheKey(
@@ -987,6 +1072,7 @@ export function createNewsProxyHandler(options = {}) {
     const now = Date.now();
     const cached = storySummaryCache.get(cacheKey);
     if (cached && now - cached.timestamp < storySummaryTtlMs) {
+      touchBoundedCache(storySummaryCache, cacheKey);
       return sendJson(res, 200, cached.payload, {
         'Cache-Control': 'private, max-age=1800',
         'X-MarketView-Cache': 'HIT',
@@ -1001,12 +1087,23 @@ export function createNewsProxyHandler(options = {}) {
       storySummaryInFlight.set(cacheKey, pending);
     }
 
-    const payload = await pending;
-    storySummaryCache.set(cacheKey, { payload, timestamp: Date.now() });
-    return sendJson(res, 200, payload, {
-      'Cache-Control': 'private, max-age=1800',
-      'X-MarketView-Cache': 'MISS',
-    });
+    try {
+      const payload = await pending;
+      const writeNow = Date.now();
+      setBoundedCache(
+        storySummaryCache,
+        cacheKey,
+        { payload, timestamp: writeNow },
+        maxStorySummaryCacheEntries,
+        (entry) => writeNow - entry.timestamp >= storySummaryTtlMs
+      );
+      return sendJson(res, 200, payload, {
+        'Cache-Control': 'private, max-age=1800',
+        'X-MarketView-Cache': 'MISS',
+      });
+    } catch (err) {
+      return sendSummaryFailure(err);
+    }
   }
 
   async function handleCurate(req, res, fetchImpl, env) {
@@ -1225,6 +1322,7 @@ export function createNewsProxyHandler(options = {}) {
     const now = Date.now();
     const cached = curateCache.get(cacheKey);
     if (cached && now - cached.timestamp < curateTtlMs) {
+      touchBoundedCache(curateCache, cacheKey);
       return sendJson(res, 200, cached.payload, {
         'Cache-Control': 'private, max-age=900',
         'X-MarketView-Cache': 'HIT',
@@ -1245,7 +1343,14 @@ export function createNewsProxyHandler(options = {}) {
 
     try {
       const payload = await requestPromise;
-      curateCache.set(cacheKey, { payload, timestamp: Date.now() });
+      const writeNow = Date.now();
+      setBoundedCache(
+        curateCache,
+        cacheKey,
+        { payload, timestamp: writeNow },
+        maxCurateCacheEntries,
+        (entry) => writeNow - entry.timestamp >= curateTtlMs
+      );
       return sendJson(res, 200, payload, {
         'Cache-Control': 'private, max-age=900',
         'X-MarketView-Cache': 'MISS',

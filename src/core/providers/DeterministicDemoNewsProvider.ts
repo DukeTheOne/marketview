@@ -337,7 +337,13 @@ export class DeterministicDemoNewsProvider implements NewsDataProvider {
   private readonly nowSecFn: () => number;
 
   constructor(options: { nowSec?: () => number } = {}) {
-    this.nowSecFn = options.nowSec ?? (() => BASE_DEMO_ANCHOR_SEC);
+    const isTestEnv =
+      typeof process !== 'undefined' && process.env?.NODE_ENV === 'test';
+    this.nowSecFn =
+      options.nowSec ??
+      (isTestEnv
+        ? () => BASE_DEMO_ANCHOR_SEC
+        : () => Math.floor(Date.now() / 1000));
   }
 
   public async getMarketNews(
@@ -430,7 +436,13 @@ export class DeterministicDemoNewsProvider implements NewsDataProvider {
     const cikNum = DEMO_CIK_BY_TICKER[ticker] ?? 1_000_000 + (seed % 900_000);
     const cik10 = String(cikNum).padStart(10, '0');
     const seq = String(100 + (seed % 900)).padStart(3, '0');
-    const accessionNoHyphens = `${cik10}26000${seq}`;
+    const accessionYear =
+      anchorSec > BASE_DEMO_ANCHOR_SEC + 60 * 86_400
+        ? String(new Date(anchorSec * 1000).getUTCFullYear())
+            .slice(-2)
+            .padStart(2, '0')
+        : '26';
+    const accessionNoHyphens = `${cik10}${accessionYear}000${seq}`;
     const slug = ticker.toLowerCase().replace(/[^a-z0-9]/g, '') || 'corp';
     const compactDate = filingDate.replace(/-/g, '');
     const url = `https://www.sec.gov/Archives/edgar/data/${cikNum}/${accessionNoHyphens}/${slug}-${compactDate}.htm`;

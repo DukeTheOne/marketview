@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { ALLOWED_FRED_SERIES_IDS } from './src/core/schemas/macro';
 import newsApiHandler from './api/news.mjs';
+import { setBoundedCache, touchBoundedCache } from './api/news-shared.mjs';
 
 /**
  * Clean server-side middleware for `/api/yahoo/*` that:
@@ -15,6 +16,7 @@ import newsApiHandler from './api/news.mjs';
  *    and serves last-known-good cached real data if upstream ever blips.
  */
 function yahooFinanceApiPlugin(): Plugin {
+  const YAHOO_CACHE_MAX_ENTRIES = 250;
   const cache = new Map<string, { body: string; expiresAt: number }>();
   const inFlight = new Map<string, Promise<string>>();
 
@@ -63,6 +65,7 @@ function yahooFinanceApiPlugin(): Plugin {
     const existing = cache.get(targetPath);
 
     if (existing && existing.expiresAt > now) {
+      touchBoundedCache(cache, targetPath);
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('X-MarketView-Cache', 'HIT');
@@ -83,7 +86,14 @@ function yahooFinanceApiPlugin(): Plugin {
       const isQuotePoll =
         targetPath.includes('range=5d') && targetPath.includes('interval=1d');
       const ttlMs = isQuotePoll ? 10_000 : 45_000;
-      cache.set(targetPath, { body, expiresAt: Date.now() + ttlMs });
+      const writeNow = Date.now();
+      setBoundedCache(
+        cache,
+        targetPath,
+        { body, expiresAt: writeNow + ttlMs },
+        YAHOO_CACHE_MAX_ENTRIES,
+        (v: { expiresAt: number }) => v.expiresAt <= writeNow
+      );
 
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -127,6 +137,7 @@ function yahooFinanceApiPlugin(): Plugin {
  */
 function fredMacroApiPlugin(): Plugin {
   const MACRO_TTL_MS = 3_600_000;
+  const FRED_CACHE_MAX_ENTRIES = 64;
   const cache = new Map<string, { body: string; expiresAt: number }>();
   const inFlight = new Map<string, Promise<string>>();
 
@@ -186,6 +197,7 @@ function fredMacroApiPlugin(): Plugin {
     const now = Date.now();
     const existing = cache.get(seriesId);
     if (existing && existing.expiresAt > now) {
+      touchBoundedCache(cache, seriesId);
       res.statusCode = 200;
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader(
@@ -207,7 +219,14 @@ function fredMacroApiPlugin(): Plugin {
 
     try {
       const body = await promise;
-      cache.set(seriesId, { body, expiresAt: Date.now() + MACRO_TTL_MS });
+      const writeNow = Date.now();
+      setBoundedCache(
+        cache,
+        seriesId,
+        { body, expiresAt: writeNow + MACRO_TTL_MS },
+        FRED_CACHE_MAX_ENTRIES,
+        (v: { expiresAt: number }) => v.expiresAt <= writeNow
+      );
 
       res.statusCode = 200;
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');

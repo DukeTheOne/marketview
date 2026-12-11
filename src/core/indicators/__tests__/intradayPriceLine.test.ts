@@ -1,14 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DeterministicDemoProvider } from '../../providers/DeterministicDemoProvider';
 import { createMarketStore } from '../../stores/marketStore';
+import { extractLatestTradingDaySession } from '../../analytics/tickerReport';
 import {
   IndicatorIdSchema,
+  IntradayPricePointSchema,
   buildIntradayPricePoints,
   computeAutoCandlesLod,
   computeAutoIntradayLod,
   findNearestHoverPoint,
   getActiveChartStyle,
   normalizeExclusiveChartStyle,
+  toTradingDayBucket,
   toggleExclusiveChartStyle,
   type IntradayPricePoint,
   type ProjectedHoverPoint,
@@ -356,6 +359,185 @@ describe('15-Minute Intraday Price Line Engine', () => {
       // Toggling from an array without either primary style starts with PRICE_15M (since default was CANDLES)
       const toggledFromNone = toggleExclusiveChartStyle(['VOLUME']);
       expect(toggledFromNone).toEqual(['PRICE_15M', 'VOLUME']);
+    });
+  });
+
+  describe('AUD-011: Intraday Perf & US Exchange Day-Bucketing', () => {
+    it('toTradingDayBucket preserves 00:00 UTC daily candles and aligns US extended-hours bars to day D', () => {
+      const oct25MidnightUtc = 1729814400; // 2024-10-25 00:00:00 UTC (day 20021)
+      const oct25YahooOpenUtc = oct25MidnightUtc + 13.5 * 3600; // 13:30 UTC (09:30 EDT)
+      const oct25TestIntraUtc = oct25MidnightUtc + 34200; // 09:30 UTC
+      const oct26ExtendedUtc = oct25MidnightUtc + 86400 + 1800; // 2024-10-26 00:30:00 UTC (20:30 EDT on Oct 25)
+
+      expect(toTradingDayBucket(oct25MidnightUtc, true)).toBe(20021);
+      expect(toTradingDayBucket(oct25YahooOpenUtc, true)).toBe(20021);
+      expect(toTradingDayBucket(oct25TestIntraUtc, false)).toBe(20021);
+      expect(toTradingDayBucket(oct26ExtendedUtc, false)).toBe(20021);
+    });
+
+    it('benchmarks 365 daily + 600 intraday candles without inner-loop IntradayPricePointSchema.parse()', () => {
+      const startDaily = 1704153600; // 2024-01-02 00:00:00 UTC
+      const dailyCandles: OHLCVCandle[] = Array.from({ length: 365 }, (_, i) => {
+        const base = 150 + (i % 20);
+        return {
+          timestamp: startDaily + i * 86400,
+          open: base,
+          high: base + 2.5,
+          low: base - 1.5,
+          close: base + 1.25,
+          volume: 1_000_000 + i * 1000,
+        };
+      });
+
+      // 25 recent days * 24 15-minute bars = 600 intraday candles
+      const intradayCandles: OHLCVCandle[] = [];
+      for (let d = 340; d < 365; d += 1) {
+        const dayOpenTs = startDaily + d * 86400 + 14 * 3600 + 1800; // 14:30 UTC
+        for (let b = 0; b < 24; b += 1) {
+          const price = 155 + (b % 5) * 0.4;
+          intradayCandles.push({
+            timestamp: dayOpenTs + b * 900,
+            open: price,
+            high: price + 0.5,
+            low: price - 0.5,
+            close: price + 0.15,
+            volume: 50_000,
+          });
+        }
+      }
+
+      const parseSpy = vi.spyOn(IntradayPricePointSchema, 'parse');
+      const points = buildIntradayPricePoints(dailyCandles, intradayCandles);
+      expect(parseSpy).not.toHaveBeenCalled();
+      parseSpy.mockRestore();
+
+      // 340 fallback days * 4 points + 600 intraday points = 1960 points
+      expect(points).toHaveLength(340 * 4 + 600);
+      for (const point of points) {
+        expect(IntradayPricePointSchema.safeParse(point).success).toBe(true);
+      }
+    });
+
+    it('joins US extended-hours 00:30 UTC intraday bar to prior US trading day daily bar instead of D + 1', () => {
+      const dayDMidnight = 1729814400; // 2024-10-25 00:00:00 UTC
+      const dayDPlus1Midnight = dayDMidnight + 86400; // 2024-10-26 00:00:00 UTC
+
+      const dailyCandles: OHLCVCandle[] = [
+        {
+          timestamp: dayDMidnight + 13.5 * 3600, // Real Yahoo daily bar at 13:30 UTC
+          open: 220,
+          high: 226,
+          low: 219,
+          close: 225,
+          volume: 2_000_000,
+        },
+        {
+          timestamp: dayDPlus1Midnight, // Next UTC calendar day
+          open: 225,
+          high: 228,
+          low: 224,
+          close: 227,
+          volume: 1_500_000,
+        },
+      ];
+
+      const regularBarTs = dayDMidnight + 14.5 * 3600; // 14:30 UTC on Oct 25
+      const extendedBarTs = dayDPlus1Midnight + 1800; // 00:30 UTC on Oct 26 (20:30 EDT on Oct 25)
+      const intradayCandles: OHLCVCandle[] = [
+        {
+          timestamp: regularBarTs,
+          open: 220,
+          high: 223,
+          low: 219.5,
+          close: 222.5,
+          volume: 300_000,
+        },
+        {
+          timestamp: extendedBarTs,
+          open: 224.5,
+          high: 225.5,
+          low: 224,
+          close: 225.25,
+          volume: 120_000,
+        },
+      ];
+
+      const points = buildIntradayPricePoints(dailyCandles, intradayCandles);
+      const dayDPoints = points.filter(
+        (p) => p.dailyTimestamp === dailyCandles[0]!.timestamp
+      );
+      const dayDPlus1Points = points.filter(
+        (p) => p.dailyTimestamp === dailyCandles[1]!.timestamp
+      );
+
+      expect(dayDPoints).toHaveLength(2);
+      expect(dayDPoints.map((p) => p.timestamp)).toEqual([
+        regularBarTs,
+        extendedBarTs,
+      ]);
+      // Day D + 1 receives no spilled 00:30 UTC bar, falling back to its 4-point OHLC path
+      expect(dayDPlus1Points).toHaveLength(4);
+      expect(
+        dayDPlus1Points.every((p) => p.timestamp === dailyCandles[1]!.timestamp)
+      ).toBe(true);
+
+      // extractLatestTradingDaySession also keeps 00:30 UTC bar on Day D when Day D is latest
+      const session = extractLatestTradingDaySession(
+        'AAPL',
+        [dailyCandles[0]!],
+        intradayCandles
+      );
+      expect(session).not.toBeNull();
+      expect(session!.bars.map((b) => b.timestamp)).toEqual([
+        regularBarTs,
+        extendedBarTs,
+      ]);
+      expect(session!.close).toBe(225.25);
+    });
+
+    it('extractLatestTradingDaySession falls back to latest intraday cluster within 18h when exact bucket has < 2 bars', () => {
+      const dayDMidnight = 1729814400; // 2024-10-25 00:00:00 UTC
+      // Non-midnight daily timestamp before 05:00 UTC falls into bucket D-1,
+      // while regular-session intraday bars 10.5h later fall into bucket D.
+      const dailyCandles: OHLCVCandle[] = [
+        {
+          timestamp: dayDMidnight + 4 * 3600, // 04:00 UTC
+          open: 180,
+          high: 185,
+          low: 179,
+          close: 184,
+          volume: 1_000_000,
+        },
+      ];
+
+      const intradayCandles: OHLCVCandle[] = [
+        {
+          timestamp: dayDMidnight + 14.5 * 3600, // 14:30 UTC (10.5h after daily)
+          open: 181,
+          high: 183,
+          low: 180.5,
+          close: 182.5,
+          volume: 200_000,
+        },
+        {
+          timestamp: dayDMidnight + 15.5 * 3600, // 15:30 UTC (11.5h after daily)
+          open: 182.5,
+          high: 184.5,
+          low: 182,
+          close: 184.2,
+          volume: 250_000,
+        },
+      ];
+
+      const session = extractLatestTradingDaySession(
+        'NVDA',
+        dailyCandles,
+        intradayCandles
+      );
+      expect(session).not.toBeNull();
+      expect(session!.bars).toHaveLength(2);
+      expect(session!.open).toBe(181);
+      expect(session!.close).toBe(184.2);
     });
   });
 });

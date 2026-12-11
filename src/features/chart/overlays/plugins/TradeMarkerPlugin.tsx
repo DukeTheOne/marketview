@@ -22,6 +22,7 @@ function TradeMarkerComponent({
   if (!screenPos) return null;
 
   const isBuy = payload.side === 'BUY' || payload.side === 'COVER';
+  const displayPrice = Number.isFinite(payload.price) ? payload.price : anchor.price;
 
   return (
     <div
@@ -56,7 +57,7 @@ function TradeMarkerComponent({
           <ArrowDownCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
         )}
         <span className="font-mono text-[11px] font-bold">
-          {payload.side} {payload.quantity} @ ${payload.price.toFixed(2)}
+          {payload.side} {payload.quantity} @ ${displayPrice.toFixed(2)}
         </span>
         {payload.setupTag && (
           <span className="hidden items-center gap-0.5 rounded bg-slate-900/60 px-1 py-0.2 font-mono text-[9px] text-slate-300 sm:inline-flex">

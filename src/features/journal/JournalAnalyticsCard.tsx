@@ -96,11 +96,9 @@ export function JournalAnalyticsCard({
       });
     });
 
-    const winRate =
-      summary.closedTrades > 0 ? summary.winRatePercent / 100 : 0;
     const rawExpectancy =
       summary.closedTrades > 0
-        ? winRate * summary.averageWin - (1 - winRate) * summary.averageLoss
+        ? summary.totalRealizedPnL / summary.closedTrades
         : 0;
     const computedExpectancy = Math.round(rawExpectancy * 100) / 100;
 

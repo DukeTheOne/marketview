@@ -293,6 +293,69 @@ describe('JournalAnalyticsCard Unit Tests', () => {
     expect(html).toContain('+$100.00');
     expect(html).toContain('100%');
   });
+
+  it('computes break-even-safe expectancy (+$16.67) and ignores malformed CLOSED trades without exitPrice (AUD-015)', () => {
+    const trades: TradeEntry[] = [
+      createDummyTrade({
+        id: 't-win',
+        ticker: 'AAPL',
+        side: 'BUY',
+        status: 'CLOSED',
+        entryTimestamp: 1000,
+        exitTimestamp: 2000,
+        entryPrice: 100,
+        exitPrice: 110,
+        quantity: 10, // +$100
+      }),
+      createDummyTrade({
+        id: 't-breakeven',
+        ticker: 'MSFT',
+        side: 'BUY',
+        status: 'CLOSED',
+        entryTimestamp: 3000,
+        exitTimestamp: 4000,
+        entryPrice: 200,
+        exitPrice: 200,
+        quantity: 10, // $0
+      }),
+      createDummyTrade({
+        id: 't-loss',
+        ticker: 'NVDA',
+        side: 'BUY',
+        status: 'CLOSED',
+        entryTimestamp: 5000,
+        exitTimestamp: 6000,
+        entryPrice: 100,
+        exitPrice: 95,
+        quantity: 10, // -$50
+      }),
+      createDummyTrade({
+        id: 't-malformed',
+        ticker: 'TSLA',
+        side: 'BUY',
+        status: 'CLOSED',
+        entryTimestamp: 7000,
+        exitTimestamp: undefined,
+        entryPrice: 250,
+        exitPrice: undefined,
+        quantity: 10,
+      }),
+    ];
+
+    const summary = calculateJournalSummary(trades);
+    expect(summary.closedTrades).toBe(3);
+    expect(summary.totalRealizedPnL).toBe(50);
+
+    const html = renderToStaticMarkup(
+      React.createElement(JournalAnalyticsCard, {
+        trades,
+        summary,
+      })
+    );
+
+    expect(html).toContain('3 closed trades');
+    expect(html).toContain('+$16.67');
+  });
 });
 
 describe('TradeJournalDrawer Integration Tests', () => {

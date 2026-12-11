@@ -20,6 +20,11 @@ import {
   type IndicatorId,
   type ProjectedHoverPoint,
 } from '../../core/indicators/technicalIndicators';
+import {
+  DEFAULT_FUTURE_RIGHT_MARGIN_BARS,
+  computeFutureLogicalIndex,
+  extrapolateFutureTimestamp,
+} from '../../core/indicators/futureCoordinates';
 import type { LogicalAnchor } from '../../core/schemas/annotation';
 import {
   computeCarryOverLogicalRange,
@@ -111,6 +116,7 @@ export function ChartContainer({
   const areHoverCandidatesSortedRef = useRef<boolean>(false);
   const activeIndicatorsRef = useRef<IndicatorId[]>(activeIndicators);
   activeIndicatorsRef.current = activeIndicators;
+  const panDragCleanupRef = useRef<(() => void) | null>(null);
 
   const scheduleViewportRevision = () => {
     if (typeof requestAnimationFrame === 'function') {
@@ -192,6 +198,7 @@ export function ChartContainer({
         borderColor: '#1e293b',
         timeVisible: true,
         secondsVisible: false,
+        rightOffset: DEFAULT_FUTURE_RIGHT_MARGIN_BARS,
       },
       handleScroll: {
         mouseWheel: true,
@@ -459,12 +466,13 @@ export function ChartContainer({
             sorted.findIndex((c) => c.timestamp >= focusWindow.from)
           );
           const toIndex = Math.max(fromIndex, sorted.length - 1);
+          const toWithFutureMargin = toIndex + DEFAULT_FUTURE_RIGHT_MARGIN_BARS;
           isApplyingProgrammaticRangeRef.current = true;
           try {
             if (typeof timeScale.setVisibleLogicalRange === 'function') {
               timeScale.setVisibleLogicalRange({
                 from: fromIndex,
-                to: toIndex,
+                to: toWithFutureMargin,
               });
             } else if (typeof timeScale.setVisibleRange === 'function') {
               timeScale.setVisibleRange({
@@ -479,13 +487,21 @@ export function ChartContainer({
           }
           viewingLogicalRangeRef.current = {
             from: fromIndex,
-            to: toIndex,
+            to: toWithFutureMargin,
             barCount: sorted.length,
           };
         } else {
+          const toWithFutureMargin = sorted.length - 1 + DEFAULT_FUTURE_RIGHT_MARGIN_BARS;
           isApplyingProgrammaticRangeRef.current = true;
           try {
-            timeScale.fitContent();
+            if (typeof timeScale.setVisibleLogicalRange === 'function') {
+              timeScale.setVisibleLogicalRange({
+                from: 0,
+                to: toWithFutureMargin,
+              });
+            } else {
+              timeScale.fitContent();
+            }
           } finally {
             queueMicrotask(() => {
               isApplyingProgrammaticRangeRef.current = false;
@@ -493,7 +509,7 @@ export function ChartContainer({
           }
           viewingLogicalRangeRef.current = {
             from: 0,
-            to: sorted.length - 1,
+            to: toWithFutureMargin,
             barCount: sorted.length,
           };
         }
@@ -616,6 +632,12 @@ export function ChartContainer({
       return normalized;
     });
   }, [defaultIndicators]);
+
+  useEffect(() => {
+    return () => {
+      panDragCleanupRef.current?.();
+    };
+  }, []);
 
   // Unified projection memo: computes 15-minute price line SVG coordinates
   // and hover candidate points (Priority 1: 15m line points when visible; Priority 2: daily close prices when hidden)
@@ -771,35 +793,58 @@ export function ChartContainer({
           return null;
         }
 
-        // If exact timestamp didn't hit a bar in Lightweight Charts (e.g. off-hour click, weekend, or timeframe mismatch),
-        // smoothly interpolate or snap to nearest candle so drawing lines and annotations are ALWAYS visible:
+        // If exact timestamp didn't hit a bar in Lightweight Charts (e.g. future right-margin whitespace,
+        // off-hour click, weekend, or timeframe mismatch), project future bars via logical index first,
+        // then smoothly interpolate or snap to nearest candle so drawing lines and annotations are ALWAYS visible:
         if (x === null && sortedCandles.length > 0) {
           const timeScale = chart.timeScale();
-          const { left: leftCandle, right: rightCandle } = findSurroundingCandles(
-            sortedCandles,
-            anchor.timestamp
-          );
-
-          if (leftCandle && rightCandle) {
-            if (leftCandle === rightCandle || leftCandle.timestamp === rightCandle.timestamp) {
-              const coord = timeScale.timeToCoordinate(leftCandle.timestamp as UTCTimestamp);
-              x = coord !== null ? Number(coord) : null;
-            } else {
-              const x1 = timeScale.timeToCoordinate(leftCandle.timestamp as UTCTimestamp);
-              const x2 = timeScale.timeToCoordinate(rightCandle.timestamp as UTCTimestamp);
-              if (x1 !== null && x2 !== null) {
-                const fraction =
-                  (anchor.timestamp - leftCandle.timestamp) /
-                  (rightCandle.timestamp - leftCandle.timestamp);
-                x = Number(x1) + fraction * (Number(x2) - Number(x1));
+          const lastIdx = sortedCandles.length - 1;
+          const lastCandle = sortedCandles[lastIdx];
+          if (
+            lastCandle &&
+            anchor.timestamp > lastCandle.timestamp &&
+            typeof timeScale.logicalToCoordinate === 'function'
+          ) {
+            const futureLogical = computeFutureLogicalIndex(
+              lastCandle.timestamp,
+              lastIdx,
+              anchor.timestamp
+            );
+            if (futureLogical !== null) {
+              const coord = timeScale.logicalToCoordinate(futureLogical as never);
+              if (coord !== null && Number.isFinite(Number(coord))) {
+                x = Number(coord);
               }
             }
-          } else if (leftCandle) {
-            const coord = timeScale.timeToCoordinate(leftCandle.timestamp as UTCTimestamp);
-            x = coord !== null ? Number(coord) : null;
-          } else if (rightCandle) {
-            const coord = timeScale.timeToCoordinate(rightCandle.timestamp as UTCTimestamp);
-            x = coord !== null ? Number(coord) : null;
+          }
+
+          if (x === null) {
+            const { left: leftCandle, right: rightCandle } = findSurroundingCandles(
+              sortedCandles,
+              anchor.timestamp
+            );
+
+            if (leftCandle && rightCandle) {
+              if (leftCandle === rightCandle || leftCandle.timestamp === rightCandle.timestamp) {
+                const coord = timeScale.timeToCoordinate(leftCandle.timestamp as UTCTimestamp);
+                x = coord !== null ? Number(coord) : null;
+              } else {
+                const x1 = timeScale.timeToCoordinate(leftCandle.timestamp as UTCTimestamp);
+                const x2 = timeScale.timeToCoordinate(rightCandle.timestamp as UTCTimestamp);
+                if (x1 !== null && x2 !== null) {
+                  const fraction =
+                    (anchor.timestamp - leftCandle.timestamp) /
+                    (rightCandle.timestamp - leftCandle.timestamp);
+                  x = Number(x1) + fraction * (Number(x2) - Number(x1));
+                }
+              }
+            } else if (leftCandle) {
+              const coord = timeScale.timeToCoordinate(leftCandle.timestamp as UTCTimestamp);
+              x = coord !== null ? Number(coord) : null;
+            } else if (rightCandle) {
+              const coord = timeScale.timeToCoordinate(rightCandle.timestamp as UTCTimestamp);
+              x = coord !== null ? Number(coord) : null;
+            }
           }
         }
 
@@ -815,19 +860,49 @@ export function ChartContainer({
         if (!chart || !series) {
           return null;
         }
-        const rawTime = chart.timeScale().coordinateToTime(point.x);
         const rawPrice = series.coordinateToPrice(point.y);
-        if (rawTime === null || rawPrice === null || typeof rawTime !== 'number') {
+        if (rawPrice === null) {
           return null;
         }
         const roundedPrice = Math.round(Number(rawPrice) * 100) / 100;
-        if (roundedPrice <= 0) {
+        if (!Number.isFinite(roundedPrice) || roundedPrice <= 0) {
           return null;
         }
-        return {
-          timestamp: Math.floor(rawTime),
-          price: roundedPrice,
-        };
+
+        const timeScale = chart.timeScale();
+        const rawTime = timeScale.coordinateToTime(point.x);
+        if (typeof rawTime === 'number' && Number.isFinite(rawTime) && rawTime > 0) {
+          return {
+            timestamp: Math.floor(rawTime),
+            price: roundedPrice,
+          };
+        }
+
+        // Right-margin future whitespace extrapolation via logical bar index
+        if (sortedCandles.length > 0 && typeof timeScale.coordinateToLogical === 'function') {
+          const logicalIdx = timeScale.coordinateToLogical(point.x);
+          const lastIdx = sortedCandles.length - 1;
+          const lastCandle = sortedCandles[lastIdx];
+          if (
+            typeof logicalIdx === 'number' &&
+            lastCandle &&
+            logicalIdx > lastIdx
+          ) {
+            const futureTs = extrapolateFutureTimestamp(
+              lastCandle.timestamp,
+              lastIdx,
+              logicalIdx
+            );
+            if (futureTs !== null) {
+              return {
+                timestamp: futureTs,
+                price: roundedPrice,
+              };
+            }
+          }
+        }
+
+        return null;
       },
 
       priceToCoordinate(price: number): number | null {
@@ -863,6 +938,8 @@ export function ChartContainer({
         const chart = chartApiRef.current;
         if (!chart) return;
 
+        panDragCleanupRef.current?.();
+
         const rightScale = chart.priceScale?.('right');
         const wasAutoScale = rightScale?.options?.()?.autoScale ?? true;
 
@@ -887,13 +964,20 @@ export function ChartContainer({
           scheduleViewportRevision();
         };
 
-        const handleWindowMouseUp = () => {
+        const cleanupListeners = () => {
           window.removeEventListener('mousemove', handleWindowMouseMove);
           window.removeEventListener('mouseup', handleWindowMouseUp);
           if (typeof document !== 'undefined') {
             document.body.style.cursor = '';
           }
           isDraggingChartRef.current = false;
+          if (panDragCleanupRef.current === cleanupListeners) {
+            panDragCleanupRef.current = null;
+          }
+        };
+
+        const handleWindowMouseUp = () => {
+          cleanupListeners();
           setIsDraggingChart(false);
           if (!hasPannedVertically && wasAutoScale) {
             rightScale?.setAutoScale?.(true);
@@ -901,6 +985,7 @@ export function ChartContainer({
           }
         };
 
+        panDragCleanupRef.current = cleanupListeners;
         window.addEventListener('mousemove', handleWindowMouseMove);
         window.addEventListener('mouseup', handleWindowMouseUp);
       }}

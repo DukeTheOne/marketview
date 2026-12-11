@@ -1,11 +1,15 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Newspaper,
   RefreshCw,
+  RotateCw,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
+import { isNearDuplicateOfHeadline } from '../../core/analytics/newsScoring';
 import {
   DEFAULT_TICKER_NEWS_COLLAPSED_LIMIT,
   selectTickerNewsForDisplay,
@@ -38,6 +42,8 @@ export function StockNewsSection({
     loadingTickerBySymbol,
     loadingTickerBriefBySymbol,
     tickerErrorBySymbol,
+    loadingStorySummaryById,
+    storySummaryErrorById,
     serverLlmStatus,
     byokLlmConfig,
   } = useSyncExternalStore(
@@ -55,10 +61,27 @@ export function StockNewsSection({
   const [lowImpactFallbackTicker, setLowImpactFallbackTicker] = useState<
     string | null
   >(null);
+  const [expandedStoryState, setExpandedStoryState] = useState<{
+    ticker: string;
+    storyId: string;
+  } | null>(null);
 
   const isExpanded = expandedTicker === normalizedTicker;
   const includeLowImpactFallback =
     lowImpactFallbackTicker === normalizedTicker;
+  const expandedStoryId =
+    expandedStoryState?.ticker === normalizedTicker
+      ? expandedStoryState.storyId
+      : null;
+
+  const handleToggleStorySummary = (storyId: string) => {
+    if (expandedStoryId === storyId) {
+      setExpandedStoryState(null);
+      return;
+    }
+    setExpandedStoryState({ ticker: normalizedTicker, storyId });
+    void newsStore.getState().loadStorySummary(storyId);
+  };
 
   useEffect(() => {
     void newsStore
@@ -256,6 +279,10 @@ export function StockNewsSection({
             );
             const isPromoted =
               story.isSystemicPromotion || story.placementScope === 'both';
+            const isStoryExpanded = expandedStoryId === story.id;
+            const isLoadingSummary =
+              loadingStorySummaryById[story.id] ?? false;
+            const summaryError = storySummaryErrorById[story.id] ?? null;
 
             return (
               <article
@@ -300,15 +327,20 @@ export function StockNewsSection({
                   </span>
                 </div>
 
-                <a
-                  href={story.primaryUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="group flex items-start justify-between gap-1.5 text-xs font-semibold leading-snug text-slate-100 hover:text-sky-300"
+                <button
+                  type="button"
+                  data-testid={`stock-news-toggle-${story.id}`}
+                  aria-expanded={isStoryExpanded}
+                  onClick={() => handleToggleStorySummary(story.id)}
+                  className="group flex w-full items-start justify-between gap-1.5 text-left text-xs font-semibold leading-snug text-slate-100 transition hover:text-sky-300"
                 >
                   <span>{story.title}</span>
-                  <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-slate-500 group-hover:text-sky-400" />
-                </a>
+                  {isStoryExpanded ? (
+                    <ChevronUp className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" />
+                  ) : (
+                    <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500 group-hover:text-sky-400" />
+                  )}
+                </button>
 
                 <p className="text-[11px] leading-snug text-slate-400">
                   {story.whyItMatters}
@@ -322,6 +354,18 @@ export function StockNewsSection({
                     )}
                     <span>·</span>
                     <span>{formatNewsTimestamp(story.publishedAt)}</span>
+                    <a
+                      data-testid={`stock-news-external-link-${story.id}`}
+                      href={story.primaryUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      title={`Open ${story.primarySource} article`}
+                      aria-label={`Open ${story.primarySource} article in new tab`}
+                      className="inline-flex items-center text-slate-500 transition hover:text-sky-400"
+                    >
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
                   </div>
 
                   {coTickers.length > 0 && (
@@ -331,7 +375,10 @@ export function StockNewsSection({
                           key={coSym}
                           type="button"
                           data-testid={`stock-news-co-ticker-${coSym}`}
-                          onClick={() => onSelectTicker?.(coSym)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectTicker?.(coSym);
+                          }}
                           title={`Switch to ${coSym}`}
                           className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.2 font-mono text-[10px] font-bold text-emerald-300 transition hover:border-emerald-400 hover:bg-emerald-500/20 hover:text-white"
                         >
@@ -341,6 +388,104 @@ export function StockNewsSection({
                     </div>
                   )}
                 </div>
+
+                {isStoryExpanded && (
+                  <div
+                    data-testid={`stock-news-summary-panel-${story.id}`}
+                    className="mt-1 space-y-2 rounded-md border border-slate-800/90 bg-slate-900/70 p-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Summary
+                        </span>
+                        {story.summarySource && (
+                          <span className="rounded border border-slate-700/80 bg-slate-800/80 px-1.5 py-0.2 font-mono text-[9px] text-slate-300">
+                            via {story.summarySource}
+                          </span>
+                        )}
+                        {story.summaryAccessStatus === 'paywalled_fallback' && (
+                          <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.2 font-mono text-[9px] font-semibold text-amber-300">
+                            Preview only (paywalled)
+                          </span>
+                        )}
+                        {story.summaryAccessStatus === 'partial' && (
+                          <span className="rounded border border-slate-700 bg-slate-800/60 px-1.5 py-0.2 font-mono text-[9px] text-slate-400">
+                            Partial excerpt
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {isLoadingSummary && !story.articleSummary ? (
+                      <div
+                        data-testid="stock-news-summary-loading"
+                        className="space-y-1.5 py-0.5"
+                      >
+                        <div className="space-y-1.5 animate-pulse">
+                          <div className="h-2 w-full rounded bg-slate-800" />
+                          <div className="h-2 w-11/12 rounded bg-slate-800" />
+                          <div className="h-2 w-4/5 rounded bg-slate-800" />
+                        </div>
+                        <p className="font-mono text-[10px] text-slate-400">
+                          Reading article...
+                        </p>
+                      </div>
+                    ) : story.articleSummary ? (
+                      <p
+                        data-testid="stock-news-summary-text"
+                        className="text-[11px] leading-relaxed text-slate-200"
+                      >
+                        {story.articleSummary}
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {story.summary &&
+                          !isNearDuplicateOfHeadline(
+                            story.summary,
+                            story.title
+                          ) && (
+                            <p className="text-[11px] leading-relaxed text-slate-300">
+                              {story.summary}
+                            </p>
+                          )}
+                        {summaryError && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-rose-500/25 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-200">
+                            <span className="truncate">
+                              Unable to load summary ({summaryError}).
+                            </span>
+                            <button
+                              type="button"
+                              data-testid={`stock-news-summary-retry-${story.id}`}
+                              onClick={() => {
+                                void newsStore
+                                  .getState()
+                                  .loadStorySummary(story.id, { force: true });
+                              }}
+                              className="inline-flex shrink-0 items-center gap-1 rounded border border-rose-400/40 bg-rose-500/20 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-100 transition hover:bg-rose-500/30"
+                            >
+                              <RotateCw className="h-2.5 w-2.5" />
+                              <span>Retry</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end border-t border-slate-800/70 pt-1.5">
+                      <a
+                        data-testid={`stock-news-read-source-${story.id}`}
+                        href={story.primaryUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-sky-400 transition hover:text-sky-300"
+                      >
+                        <span>Read source ↗</span>
+                      </a>
+                    </div>
+                  </div>
+                )}
               </article>
             );
           })}

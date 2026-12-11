@@ -648,11 +648,11 @@ describe('Milestone 21: Minimalist UI, Lazy Sync & Chart Performance Suite', () 
 
         const liveRange = refs[1]!.current.timeScale().getVisibleLogicalRange();
         expect(liveRange).not.toBeNull();
-        // 3M focus covers ~90 calendar days (~90 bars on daily continuous candles: from ~274 to 364),
-        // NOT default barSpacing=6 (~1Y / ~200 bars: from ~165 to 364).
-        expect(liveRange.to).toBe(364);
+        // 3M focus covers ~90 calendar days (~90 bars on daily continuous candles: from ~274 to 364)
+        // plus +10 future right-margin bars (to 374), NOT default barSpacing=6 (~1Y / ~200 bars).
+        expect(liveRange.to).toBe(374);
         expect(liveRange.from).toBeGreaterThanOrEqual(270);
-        expect(liveRange.to - liveRange.from).toBeLessThanOrEqual(95);
+        expect(liveRange.to - liveRange.from).toBeLessThanOrEqual(105);
       } finally {
         if (typeof finalCleanup === 'function') {
           finalCleanup();

@@ -1938,3 +1938,265 @@ describe('Milestone 28 — Full-Article Summaries & High-Signal Category Briefs 
     expect(summaryCalls).toBe(2);
   });
 });
+
+describe('Milestone 29 — AUD-013 & AUD-014 Hardening', () => {
+  it('AUD-013: DeterministicDemoNewsProvider uses runtime Date.now() outside test env and computes fresh market/earnings dates for explicit nowSec', async () => {
+    const dec8Sec = Math.floor(Date.parse('2026-12-08T12:00:00Z') / 1000);
+    const demo = new DeterministicDemoNewsProvider({
+      nowSec: () => dec8Sec,
+    });
+
+    const market = await demo.getMarketNews();
+    expect(market.fetchedAt).toBe(dec8Sec);
+    expect(market.stories.length).toBeGreaterThan(0);
+    for (const story of market.stories) {
+      expect(dec8Sec - story.publishedAt).toBeLessThanOrEqual(48 * 3600);
+      expect(dec8Sec - story.publishedAt).toBeGreaterThanOrEqual(0);
+    }
+
+    const earnings = await demo.getTickerEarnings('NVDA');
+    expect(earnings.fetchedAt).toBe(dec8Sec);
+    expect(earnings.nextEarningsDate).not.toBeNull();
+    expect(earnings.nextEarningsDate! > '2026-12-08').toBe(true);
+
+    // Byte-identical accession number at BASE_DEMO_ANCHOR_SEC vs updated year in 2027
+    const baseDemo = new DeterministicDemoNewsProvider({
+      nowSec: () => NOW_SEC,
+    });
+    const baseEarnings = await baseDemo.getTickerEarnings('NVDA');
+    expect(baseEarnings.latestFiling?.url).toContain('/000104581026000');
+
+    const sec2027 = Math.floor(Date.parse('2027-06-15T12:00:00Z') / 1000);
+    const demo2027 = new DeterministicDemoNewsProvider({
+      nowSec: () => sec2027,
+    });
+    const earnings2027 = await demo2027.getTickerEarnings('NVDA');
+    expect(earnings2027.latestFiling?.url).toContain('/000104581027000');
+    expect(earnings2027.nextEarningsDate! > '2027-06-15').toBe(true);
+
+    // Outside NODE_ENV === 'test', omitting options.nowSec tracks runtime Date.now()
+    const prevNodeEnv = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = 'production';
+      const runtimeBefore = Math.floor(Date.now() / 1000);
+      const liveDemo = new DeterministicDemoNewsProvider();
+      const liveMarket = await liveDemo.getMarketNews();
+      const runtimeAfter = Math.floor(Date.now() / 1000);
+      expect(liveMarket.fetchedAt).toBeGreaterThanOrEqual(runtimeBefore);
+      expect(liveMarket.fetchedAt).toBeLessThanOrEqual(runtimeAfter);
+      expect(liveMarket.fetchedAt).not.toBe(NOW_SEC);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
+  it('AUD-014: CachedNewsDataProvider hashes rotated BYOK/Finnhub keys, normalizes undefined/{}, and supports clearCache("all"|"summaries")', async () => {
+    const demo = new DeterministicDemoNewsProvider({ nowSec: () => NOW_SEC });
+    let marketCalls = 0;
+    let earningsCalls = 0;
+    let summaryCalls = 0;
+
+    const countingProvider: NewsDataProvider = {
+      id: 'counting-cred-rotation',
+      getMarketNews: async () => {
+        marketCalls += 1;
+        return demo.getMarketNews();
+      },
+      getTickerNews: (ticker) => demo.getTickerNews(ticker),
+      getTickerEarnings: async (ticker) => {
+        earningsCalls += 1;
+        return demo.getTickerEarnings(ticker);
+      },
+      getLlmStatus: () => demo.getLlmStatus(),
+      generateTickerAiBrief: () => Promise.resolve(null),
+      getStorySummary: async (story) => {
+        summaryCalls += 1;
+        return demo.getStorySummary(story);
+      },
+    };
+
+    const cached = new CachedNewsDataProvider(countingProvider);
+
+    // undefined and {} normalize to the same cache key
+    await cached.getMarketNews();
+    await cached.getMarketNews({});
+    expect(marketCalls).toBe(1);
+
+    // Rotating byokLlmConfig.apiKey with identical provider/model/baseUrl triggers a fresh fetch
+    await cached.getMarketNews({
+      byokLlmConfig: {
+        enabled: true,
+        provider: 'gemini',
+        apiKey: 'secret-key-one',
+        baseUrl: '',
+        model: 'gemini-2.5-flash',
+      },
+    });
+    expect(marketCalls).toBe(2);
+
+    await cached.getMarketNews({
+      byokLlmConfig: {
+        enabled: true,
+        provider: 'gemini',
+        apiKey: 'secret-key-two',
+        baseUrl: '',
+        model: 'gemini-2.5-flash',
+      },
+    });
+    expect(marketCalls).toBe(3);
+
+    // Rotating finnhubApiKey triggers fresh market & earnings fetches
+    await cached.getMarketNews({ finnhubApiKey: 'fh-alpha' });
+    await cached.getMarketNews({ finnhubApiKey: 'fh-beta' });
+    expect(marketCalls).toBe(5);
+
+    await cached.getTickerEarnings('NVDA', { finnhubApiKey: 'fh-alpha' });
+    await cached.getTickerEarnings('NVDA', { finnhubApiKey: 'fh-beta' });
+    expect(earningsCalls).toBe(2);
+
+    // clearCache('summaries') clears only storySummaryCache
+    const sampleStory = makeNewsStory({
+      id: 'summary-clear-test',
+      impactTier: 'notable',
+    });
+    await cached.getStorySummary(sampleStory);
+    await cached.getStorySummary(sampleStory);
+    expect(summaryCalls).toBe(1);
+
+    cached.clearCache('summaries');
+    await cached.getStorySummary(sampleStory);
+    expect(summaryCalls).toBe(2);
+    // Market cache was untouched by clearCache('summaries')
+    await cached.getMarketNews({});
+    expect(marketCalls).toBe(5);
+
+    // clearCache('all') clears all caches
+    cached.clearCache('all');
+    await cached.getMarketNews({});
+    await cached.getTickerEarnings('NVDA', { finnhubApiKey: 'fh-alpha' });
+    await cached.getStorySummary(sampleStory);
+    expect(marketCalls).toBe(6);
+    expect(earningsCalls).toBe(3);
+    expect(summaryCalls).toBe(3);
+  });
+
+  it('AUD-014: newsStore.loadStorySummary enriches stock_only stories in tickerNewsBySymbol and setByokLlmConfig clears all caches', async () => {
+    const demo = new DeterministicDemoNewsProvider({ nowSec: () => NOW_SEC });
+    const stockOnlyStory = makeNewsStory({
+      id: 'stock-only-aapl-1',
+      title: 'Apple Announces New Silicon Packaging Facility',
+      impactTier: 'notable',
+      placementScope: 'stock_only',
+      relatedTickers: ['AAPL'],
+      articleSummary: null,
+      summaryAccessStatus: 'none',
+    });
+    const sharedStory = makeNewsStory({
+      id: 'shared-nvda-1',
+      title: 'Nvidia Expands Data Center Roadmap',
+      impactTier: 'high',
+      placementScope: 'both',
+      relatedTickers: ['NVDA'],
+      articleSummary: null,
+      summaryAccessStatus: 'none',
+    });
+
+    let tickerCalls = 0;
+    let summaryCalls = 0;
+
+    const innerProvider: NewsDataProvider = {
+      id: 'ticker-summary-store-test',
+      getMarketNews: async () => ({
+        stories: [sharedStory],
+        briefsByTab: buildMarketNewsBriefsByTab([sharedStory], {
+          nowSec: NOW_SEC,
+          isEstimated: false,
+        }),
+        fetchedAt: NOW_SEC,
+        isEstimated: false,
+        providerId: 'ticker-summary-store-test',
+        curationNotice: null,
+      }),
+      getTickerNews: async (ticker) => {
+        tickerCalls += 1;
+        return {
+          ticker,
+          stories: ticker === 'AAPL' ? [stockOnlyStory] : [sharedStory],
+          aiBrief: null,
+          fetchedAt: NOW_SEC,
+          isEstimated: false,
+          providerId: 'ticker-summary-store-test',
+        };
+      },
+      getTickerEarnings: (t) => demo.getTickerEarnings(t),
+      getLlmStatus: () => demo.getLlmStatus(),
+      generateTickerAiBrief: () => Promise.resolve(null),
+      getStorySummary: async (story): Promise<StorySummaryResult> => {
+        summaryCalls += 1;
+        return {
+          storyId: story.id,
+          articleSummary: `Full summary for ${story.id}. Second sentence. Third sentence.`,
+          whyItMatters: `Impact for ${story.id}.`,
+          accessStatus: 'full',
+          sourceUsed: 'Yahoo Finance',
+          curationMode: 'llm_gemini',
+          modelLabel: 'gemini-2.5-flash',
+          fetchedAt: NOW_SEC,
+        };
+      },
+    };
+
+    const cached = new CachedNewsDataProvider(innerProvider);
+    const store = createNewsStore(cached);
+
+    await store.getState().loadMarketNews();
+    await store.getState().loadTickerNews('AAPL');
+    await store.getState().loadTickerNews('NVDA');
+    expect(tickerCalls).toBe(2);
+
+    // Enrich stock_only story not present in marketStories
+    await store.getState().loadStorySummary(stockOnlyStory.id);
+    expect(summaryCalls).toBe(1);
+    const enrichedStockOnly = store
+      .getState()
+      .tickerNewsBySymbol.AAPL?.stories.find((s) => s.id === stockOnlyStory.id);
+    expect(enrichedStockOnly?.articleSummary).toContain(
+      `Full summary for ${stockOnlyStory.id}`
+    );
+    expect(enrichedStockOnly?.summaryAccessStatus).toBe('full');
+    expect(enrichedStockOnly?.summarySource).toBe('Yahoo Finance');
+    expect(enrichedStockOnly?.isLlmEnriched).toBe(true);
+    expect(store.getState().loadingStorySummaryById[stockOnlyStory.id]).toBe(false);
+
+    // Enrich shared story present in both marketStories and tickerNewsBySymbol
+    await store.getState().loadStorySummary(sharedStory.id);
+    expect(summaryCalls).toBe(2);
+    const enrichedMarket = store
+      .getState()
+      .marketStories.find((s) => s.id === sharedStory.id);
+    const enrichedNvda = store
+      .getState()
+      .tickerNewsBySymbol.NVDA?.stories.find((s) => s.id === sharedStory.id);
+    expect(enrichedMarket?.articleSummary).toContain(
+      `Full summary for ${sharedStory.id}`
+    );
+    expect(enrichedNvda?.articleSummary).toContain(
+      `Full summary for ${sharedStory.id}`
+    );
+
+    // setByokLlmConfig clears all provider caches (including ticker cache)
+    store.getState().setByokLlmConfig({
+      enabled: true,
+      provider: 'gemini',
+      apiKey: 'new-byok-key',
+      baseUrl: '',
+      model: 'gemini-2.5-flash',
+    });
+    await store.getState().loadTickerNews('AAPL', { force: true });
+    expect(tickerCalls).toBe(3);
+
+    // Non-forced cached lookup after clearing cache under old options also misses
+    await cached.getTickerNews('AAPL');
+    expect(tickerCalls).toBe(4);
+  });
+});

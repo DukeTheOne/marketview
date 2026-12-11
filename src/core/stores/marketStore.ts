@@ -65,7 +65,9 @@ export function createMarketStore(
   candleLimit = 120
 ): MarketStore {
   let provider = initialProvider;
+  let providerEpoch = 0;
   let activeCandleRequestId = 0;
+  let activeQuoteRequestId = 0;
   const inFlightIntradayRequests = new Map<string, Promise<OHLCVCandle[]>>();
   const normalizedInitialTicker = TickerSymbolSchema.parse(initialTicker);
   const validatedTimeframe = TimeframeSchema.parse(initialTimeframe);
@@ -83,17 +85,25 @@ export function createMarketStore(
     error: null,
 
     setProvider: async (newProvider: MarketDataProvider) => {
-      provider = newProvider;
-      activeCandleRequestId++;
-      set({
-        providerId: provider.id,
-        candlesByKey: {},
-        intradayCandlesByTicker: {},
-        error: null,
-      });
       const existingTickers = Object.keys(get().quotesByTicker);
       const tickersToRefresh =
         existingTickers.length > 0 ? existingTickers : [get().activeTicker];
+
+      provider = newProvider;
+      providerEpoch += 1;
+      activeCandleRequestId += 1;
+      activeQuoteRequestId += 1;
+      inFlightIntradayRequests.clear();
+
+      set({
+        providerId: provider.id,
+        quotesByTicker: {},
+        candlesByKey: {},
+        intradayCandlesByTicker: {},
+        searchResults: [],
+        error: null,
+      });
+
       await Promise.all([
         get().refreshActiveCandles(),
         get().refreshQuotes(tickersToRefresh),
@@ -155,10 +165,12 @@ export function createMarketStore(
       const seriesKey = getCandleSeriesKey(activeTicker, activeTimeframe);
       set({ isLoadingCandles: true, error: null });
 
+      const requestEpoch = providerEpoch;
       const reqId = ++activeCandleRequestId;
+      const activeProvider = provider;
 
       try {
-        const primaryPromise = provider.getCandles({
+        const primaryPromise = activeProvider.getCandles({
           ticker: activeTicker,
           timeframe: activeTimeframe,
           limit: candleLimit,
@@ -173,7 +185,7 @@ export function createMarketStore(
             ? Promise.resolve([] as OHLCVCandle[])
             : !shouldFetchIntraday
               ? Promise.resolve([] as OHLCVCandle[])
-              : provider
+              : activeProvider
                   .getCandles({
                     ticker: activeTicker,
                     timeframe: '15m',
@@ -192,7 +204,7 @@ export function createMarketStore(
           intradayPromise,
         ]);
 
-        if (reqId !== activeCandleRequestId) {
+        if (reqId !== activeCandleRequestId || requestEpoch !== providerEpoch) {
           return [];
         }
 
@@ -217,7 +229,7 @@ export function createMarketStore(
         }));
         return candles;
       } catch (err) {
-        if (reqId !== activeCandleRequestId) {
+        if (reqId !== activeCandleRequestId || requestEpoch !== providerEpoch) {
           return [];
         }
         const message =
@@ -241,13 +253,20 @@ export function createMarketStore(
         return existingInFlight;
       }
 
-      const fetchPromise = (async () => {
+      const requestEpoch = providerEpoch;
+      const activeProvider = provider;
+
+      let fetchPromise: Promise<OHLCVCandle[]> | undefined;
+      fetchPromise = (async () => {
         try {
-          const candles = await provider.getCandles({
+          const candles = await activeProvider.getCandles({
             ticker: targetTicker,
             timeframe: '15m',
             limit: 600,
           });
+          if (requestEpoch !== providerEpoch) {
+            return [];
+          }
           if (candles.length > 0) {
             set((state) => ({
               candlesByKey: {
@@ -268,7 +287,9 @@ export function createMarketStore(
           );
           return [];
         } finally {
-          inFlightIntradayRequests.delete(targetTicker);
+          if (inFlightIntradayRequests.get(targetTicker) === fetchPromise) {
+            inFlightIntradayRequests.delete(targetTicker);
+          }
         }
       })();
 
@@ -284,11 +305,19 @@ export function createMarketStore(
         return;
       }
 
+      const requestEpoch = providerEpoch;
+      const quoteReqId = ++activeQuoteRequestId;
+      const activeProvider = provider;
+
       set({ isLoadingQuotes: true });
       try {
         const settled = await Promise.allSettled(
-          uniqueTickers.map((t) => provider.getQuote(t))
+          uniqueTickers.map((t) => activeProvider.getQuote(t))
         );
+        if (requestEpoch !== providerEpoch) {
+          return;
+        }
+
         const fulfilledQuotes: TickerQuote[] = [];
         let firstError: string | null = null;
 
@@ -310,23 +339,39 @@ export function createMarketStore(
           }
           return {
             quotesByTicker: nextQuotes,
-            isLoadingQuotes: false,
+            isLoadingQuotes:
+              quoteReqId === activeQuoteRequestId ? false : state.isLoadingQuotes,
             error: fulfilledQuotes.length > 0 ? state.error : firstError,
           };
         });
       } catch (err) {
+        if (requestEpoch !== providerEpoch) {
+          return;
+        }
         const message =
           err instanceof Error ? err.message : 'Failed to refresh quotes';
-        set({ isLoadingQuotes: false, error: message });
+        set((state) => ({
+          isLoadingQuotes:
+            quoteReqId === activeQuoteRequestId ? false : state.isLoadingQuotes,
+          error: message,
+        }));
       }
     },
 
     searchTickers: async (query: string) => {
+      const requestEpoch = providerEpoch;
+      const activeProvider = provider;
       try {
-        const results = await provider.searchTickers(query);
+        const results = await activeProvider.searchTickers(query);
+        if (requestEpoch !== providerEpoch) {
+          return [];
+        }
         set({ searchResults: results });
         return results;
       } catch {
+        if (requestEpoch !== providerEpoch) {
+          return [];
+        }
         set({ searchResults: [] });
         return [];
       }

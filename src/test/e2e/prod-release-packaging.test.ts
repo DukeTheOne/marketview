@@ -27,6 +27,9 @@ interface ProdServerModule {
     distDir?: string;
     port?: number;
     fetchImpl?: typeof fetch;
+    maxYahooCacheEntries?: number;
+    maxMacroCacheEntries?: number;
+    macroTtlMs?: number;
   }) => ProdServerInstance;
 }
 
@@ -71,11 +74,20 @@ async function dispatchServerRequest(
 
     const headers: Record<string, string> = {};
     let statusCode = 200;
+    let headersSent = false;
+    let writableEnded = false;
     const chunks: Buffer[] = [];
 
     const res = {
+      get headersSent() {
+        return headersSent;
+      },
+      get writableEnded() {
+        return writableEnded;
+      },
       writeHead(code: number, hdrs?: Record<string, string>) {
         statusCode = code;
+        headersSent = true;
         if (hdrs) {
           for (const [k, v] of Object.entries(hdrs)) {
             headers[k.toLowerCase()] = String(v);
@@ -86,10 +98,14 @@ async function dispatchServerRequest(
       setHeader(name: string, value: string) {
         headers[name.toLowerCase()] = String(value);
       },
+      destroy() {
+        writableEnded = true;
+      },
       end(chunk?: string | Buffer) {
         if (chunk !== undefined) {
           chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
         }
+        writableEnded = true;
         resolve({
           statusCode,
           headers,
@@ -194,6 +210,9 @@ describe('Production Release Packaging, Cloud Proxy & PWA Manifest', () => {
       '/v7/finance/quote?symbols=NVDA',
     );
     expect(rewriteYahooProxyPath('/watchlist')).toBeNull();
+    expect(rewriteYahooProxyPath('/api/yahoo-settings')).toBeNull();
+    expect(rewriteYahooProxyPath('/api/yahoo')).toBe('/');
+    expect(rewriteYahooProxyPath('/api/yahoo?foo=bar')).toBe('/?foo=bar');
 
     expect(getYahooCacheTtlMs('/v7/finance/quote?symbols=AAPL')).toBe(QUOTE_TTL_MS);
     expect(getYahooCacheTtlMs('/v8/finance/chart/AAPL?interval=1d&range=3mo')).toBe(CANDLE_TTL_MS);
@@ -258,6 +277,98 @@ describe('Production Release Packaging, Cloud Proxy & PWA Manifest', () => {
     }
   });
 
+  it('hardens prod-server.mjs against malformed URIs, null bytes, sibling traversal, and boundary bypasses', async () => {
+    const { createMarketViewServer, rewriteYahooProxyPath } = await importProdServer();
+
+    expect(rewriteYahooProxyPath('/api/yahoo-settings')).toBeNull();
+
+    const tempDistDir = await fs.mkdtemp(path.join(os.tmpdir(), 'marketview-dist-'));
+    const siblingDir = `${tempDistDir}-sibling`;
+    const siblingBasename = path.basename(siblingDir);
+
+    await fs.mkdir(siblingDir, { recursive: true });
+    await fs.writeFile(
+      path.join(tempDistDir, 'index.html'),
+      '<!doctype html><html><body>MarketView SPA</body></html>',
+      'utf-8',
+    );
+    await fs.writeFile(path.join(siblingDir, 'secret.txt'), 'TOP_SECRET', 'utf-8');
+
+    try {
+      const server = createMarketViewServer({
+        distDir: tempDistDir,
+        port: 0,
+        fetchImpl: vi.fn<typeof fetch>(),
+      });
+
+      // 1. Malformed percent-encoding returns 400 and does not crash subsequent requests
+      const malformedRes = await dispatchServerRequest(server, { url: '/%E0%A4%A' });
+      expect(malformedRes.statusCode).toBe(400);
+      expect(malformedRes.body).toBe('Bad Request');
+
+      const healthyRes = await dispatchServerRequest(server, { url: '/' });
+      expect(healthyRes.statusCode).toBe(200);
+      expect(healthyRes.body).toContain('MarketView SPA');
+
+      // 2. Null byte in path returns 400
+      const nullByteRes = await dispatchServerRequest(server, { url: '/index.html%00.js' });
+      expect(nullByteRes.statusCode).toBe(400);
+      expect(nullByteRes.body).toBe('Bad Request');
+
+      // 3. Sibling-directory prefix traversal returns 403 Forbidden
+      const siblingTraversalRes = await dispatchServerRequest(server, {
+        url: `/%2e%2e/${siblingBasename}/secret.txt`,
+      });
+      expect(siblingTraversalRes.statusCode).toBe(403);
+      expect(siblingTraversalRes.body).toBe('Forbidden');
+
+      // 4. /api/yahoo-settings falls through to SPA instead of proxying to Yahoo
+      const yahooSiblingRes = await dispatchServerRequest(server, { url: '/api/yahoo-settings' });
+      expect(yahooSiblingRes.statusCode).toBe(200);
+      expect(yahooSiblingRes.body).toContain('MarketView SPA');
+
+      // 5. Unexpected top-level handler error returns 500 without crashing
+      const crashRes = await new Promise<{ statusCode: number; body: string }>((resolve) => {
+        const req = Object.assign(new Readable({ read() { this.push(null); } }), {
+          method: 'GET',
+          headers: {},
+        }) as unknown as http.IncomingMessage;
+        Object.defineProperty(req, 'url', {
+          get() {
+            throw new Error('simulated request error');
+          },
+        });
+        let statusCode = 200;
+        let headersSent = false;
+        let writableEnded = false;
+        const chunks: Buffer[] = [];
+        const res = {
+          get headersSent() { return headersSent; },
+          get writableEnded() { return writableEnded; },
+          writeHead(code: number) {
+            statusCode = code;
+            headersSent = true;
+            return this;
+          },
+          destroy() { writableEnded = true; },
+          end(chunk?: string | Buffer) {
+            if (chunk !== undefined) {
+              chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+            }
+            writableEnded = true;
+            resolve({ statusCode, body: Buffer.concat(chunks).toString('utf-8') });
+          },
+        } as unknown as http.ServerResponse;
+        server.emit('request', req, res);
+      });
+      expect(crashRes.statusCode).toBe(500);
+      expect(crashRes.body).toBe('Internal Server Error');
+    } finally {
+      await fs.rm(tempDistDir, { recursive: true, force: true });
+      await fs.rm(siblingDir, { recursive: true, force: true });
+    }
+  });
+
   it('forwards serverless /api/yahoo/* requests with Cache-Control in api/yahoo.mjs', async () => {
     const { default: handler, resolveYahooUpstreamPath, CACHE_CONTROL_HEADER } =
       await importYahooApi();
@@ -284,5 +395,71 @@ describe('Production Release Packaging, Cloud Proxy & PWA Manifest', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe(CACHE_CONTROL_HEADER);
     expect(await response.json()).toEqual({ ok: true });
+  });
+
+  it('AUD-012: bounds Yahoo responseCache and FRED macroCache with LRU + expired eviction in prod-server.mjs', async () => {
+    const { createMarketViewServer } = await importProdServer();
+    const tempDistDir = await fs.mkdtemp(path.join(os.tmpdir(), 'marketview-dist-'));
+    await fs.writeFile(
+      path.join(tempDistDir, 'index.html'),
+      '<!doctype html><html><body>MarketView SPA</body></html>',
+      'utf-8',
+    );
+
+    try {
+      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+        const url = String(input);
+        if (url.includes('fred.stlouisfed.org')) {
+          return new Response(`observation_date,VAL\n2026-12-01,100\n`, {
+            status: 200,
+            headers: { 'content-type': 'text/csv; charset=utf-8' },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, url }), {
+          status: 200,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      });
+
+      const server = createMarketViewServer({
+        distDir: tempDistDir,
+        port: 0,
+        fetchImpl: fetchMock,
+        maxYahooCacheEntries: 2,
+        maxMacroCacheEntries: 2,
+      });
+
+      // 1. Yahoo responseCache (max 2)
+      const y1 = '/api/yahoo/v8/finance/chart/AAPL?interval=1d&range=1mo';
+      const y2 = '/api/yahoo/v8/finance/chart/MSFT?interval=1d&range=1mo';
+      const y3 = '/api/yahoo/v8/finance/chart/NVDA?interval=1d&range=1mo';
+
+      expect((await dispatchServerRequest(server, { url: y1 })).headers['x-marketview-cache']).toBe('MISS');
+      expect((await dispatchServerRequest(server, { url: y2 })).headers['x-marketview-cache']).toBe('MISS');
+      // Touch y1 so y2 becomes oldest
+      expect((await dispatchServerRequest(server, { url: y1 })).headers['x-marketview-cache']).toBe('HIT');
+      // Insert y3 -> evicts y2, retains y1 and y3
+      expect((await dispatchServerRequest(server, { url: y3 })).headers['x-marketview-cache']).toBe('MISS');
+      expect((await dispatchServerRequest(server, { url: y1 })).headers['x-marketview-cache']).toBe('HIT');
+      expect((await dispatchServerRequest(server, { url: y3 })).headers['x-marketview-cache']).toBe('HIT');
+      expect((await dispatchServerRequest(server, { url: y2 })).headers['x-marketview-cache']).toBe('MISS');
+
+      // 2. FRED macroCache (max 2)
+      const m1 = '/api/macro/fred?id=CPIAUCSL';
+      const m2 = '/api/macro/fred?id=PCEPILFE';
+      const m3 = '/api/macro/fred?id=PPIFIS';
+
+      expect((await dispatchServerRequest(server, { url: m1 })).headers['x-marketview-cache']).toBe('MISS');
+      expect((await dispatchServerRequest(server, { url: m2 })).headers['x-marketview-cache']).toBe('MISS');
+      // Touch m1 so m2 becomes oldest
+      expect((await dispatchServerRequest(server, { url: m1 })).headers['x-marketview-cache']).toBe('HIT');
+      // Insert m3 -> evicts m2, retains m1 and m3
+      expect((await dispatchServerRequest(server, { url: m3 })).headers['x-marketview-cache']).toBe('MISS');
+      expect((await dispatchServerRequest(server, { url: m1 })).headers['x-marketview-cache']).toBe('HIT');
+      expect((await dispatchServerRequest(server, { url: m3 })).headers['x-marketview-cache']).toBe('HIT');
+      expect((await dispatchServerRequest(server, { url: m2 })).headers['x-marketview-cache']).toBe('MISS');
+    } finally {
+      await fs.rm(tempDistDir, { recursive: true, force: true });
+    }
   });
 });

@@ -227,12 +227,25 @@ function internalHash(input: string): number {
   return hash >>> 0;
 }
 
+const US_EXCHANGE_UTC_SHIFT_SEC = 5 * 3600;
+
+function toTradingDayBucket(
+  timestampSec: number,
+  isDailyCandle = false
+): number {
+  if (isDailyCandle && timestampSec % 86400 === 0) {
+    return Math.floor(timestampSec / 86400);
+  }
+  return Math.floor((timestampSec - US_EXCHANGE_UTC_SHIFT_SEC) / 86400);
+}
+
 /**
  * Pure helper that extracts a normalized `LatestTradingDaySession` covering ONLY
  * the latest trading day ("last night's price") from historical daily candles,
  * optional intraday candles, and an optional quote.
  *
- * - Filters `intradayCandles` to the UTC day bucket of the latest trading session.
+ * - Filters `intradayCandles` to the US exchange trading-day bucket of the latest trading session.
+ * - Falls back to the latest intraday cluster within 18h of `latestDaily` when the exact bucket has < 2 bars.
  * - If fewer than 2 intraday bars exist for that day, deterministically synthesizes
  *   a 16-bar single-session curve anchored to the latest daily candle's OHLC
  *   so the 1D chart renders a complete, realistic single-day curve.
@@ -269,17 +282,28 @@ export function extractLatestTradingDaySession(
         ? priorDaily.close
         : latestDaily.open;
 
-  const dayBucket = Math.floor(latestDaily.timestamp / 86400);
-
-  // Filter intraday candles matching the latest trading day's UTC day bucket
-  const matchingIntraday = intradayCandles
-    .filter(
-      (c) =>
-        Number.isFinite(c.timestamp) &&
-        Number.isFinite(c.close) &&
-        Math.floor(c.timestamp / 86400) === dayBucket
-    )
+  const dayBucket = toTradingDayBucket(latestDaily.timestamp, true);
+  const validIntraday = intradayCandles
+    .filter((c) => Number.isFinite(c.timestamp) && Number.isFinite(c.close))
     .sort((a, b) => a.timestamp - b.timestamp);
+
+  // Filter intraday candles matching the latest trading day's exchange day bucket
+  let matchingIntraday = validIntraday.filter(
+    (c) => toTradingDayBucket(c.timestamp, false) === dayBucket
+  );
+
+  if (matchingIntraday.length < 2 && validIntraday.length >= 2) {
+    const latestIntra = validIntraday[validIntraday.length - 1]!;
+    if (Math.abs(latestIntra.timestamp - latestDaily.timestamp) <= 18 * 3600) {
+      const latestClusterBucket = toTradingDayBucket(latestIntra.timestamp, false);
+      const cluster = validIntraday.filter(
+        (c) => toTradingDayBucket(c.timestamp, false) === latestClusterBucket
+      );
+      if (cluster.length >= 2) {
+        matchingIntraday = cluster;
+      }
+    }
+  }
 
   let sessionOpen = latestDaily.open;
   let sessionClose = quote?.price ?? latestDaily.close;

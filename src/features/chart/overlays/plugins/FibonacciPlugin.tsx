@@ -1,4 +1,4 @@
-import { useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   ArrowRight,
   DollarSign,
@@ -64,6 +64,13 @@ function FibonacciAnnotationComponent({
   const isDraggingBodyRef = useRef<boolean>(false);
   const dragStartPointRef = useRef<{ x: number; y: number } | null>(null);
   const hasMovedRef = useRef<boolean>(false);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+    };
+  }, []);
 
   const effectiveAnchor1 = dragAnchors ? dragAnchors[0] : annotation.anchors[0];
   const effectiveAnchor2 = dragAnchors ? dragAnchors[1] : annotation.anchors[1];
@@ -111,6 +118,7 @@ function FibonacciAnnotationComponent({
     const anchor1 = annotation.anchors[1];
     if (!anchor0 || !anchor1) return;
 
+    activeDragCleanupRef.current?.();
     const initialAnchor = index === 0 ? anchor0 : anchor1;
 
     isDraggingHandleRef.current = index;
@@ -174,11 +182,18 @@ function FibonacciAnnotationComponent({
       setDragAnchors(nextAnchors);
     };
 
-    const handleMouseUp = () => {
+    const cleanupListeners = () => {
       isDraggingHandleRef.current = null;
       dragStartPointRef.current = null;
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      if (activeDragCleanupRef.current === cleanupListeners) {
+        activeDragCleanupRef.current = null;
+      }
+    };
+
+    const handleMouseUp = () => {
+      cleanupListeners();
       if (hasMovedRef.current && dragAnchorsRef.current) {
         const [a1, a2] = dragAnchorsRef.current;
         const isUnchanged =
@@ -195,6 +210,7 @@ function FibonacciAnnotationComponent({
       setDragAnchors(null);
     };
 
+    activeDragCleanupRef.current = cleanupListeners;
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
   };
@@ -206,6 +222,7 @@ function FibonacciAnnotationComponent({
     const anchor1 = annotation.anchors[1];
     if (!anchor0 || !anchor1) return;
 
+    activeDragCleanupRef.current?.();
     isDraggingBodyRef.current = true;
     if (e.clientX !== undefined && e.clientY !== undefined) {
       dragStartPointRef.current = { x: e.clientX, y: e.clientY };
@@ -268,11 +285,18 @@ function FibonacciAnnotationComponent({
       }
     };
 
-    const handleMouseUp = () => {
+    const cleanupListeners = () => {
       isDraggingBodyRef.current = false;
       dragStartPointRef.current = null;
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      if (activeDragCleanupRef.current === cleanupListeners) {
+        activeDragCleanupRef.current = null;
+      }
+    };
+
+    const handleMouseUp = () => {
+      cleanupListeners();
       // Defense-in-depth equality check before onUpdate commit
       if (hasMovedRef.current && dragAnchorsRef.current) {
         const [a1, a2] = dragAnchorsRef.current;
@@ -290,6 +314,7 @@ function FibonacciAnnotationComponent({
       setDragAnchors(null);
     };
 
+    activeDragCleanupRef.current = cleanupListeners;
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
   };

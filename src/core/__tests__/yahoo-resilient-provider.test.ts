@@ -213,6 +213,237 @@ describe('YahooFinanceProvider', () => {
       },
     ]);
   });
+
+  it('extracts previousClose from daily closes on range=2y/5d instead of stale chartPreviousClose (AUD-003)', async () => {
+    const requestedUrls: string[] = [];
+    const mockFetcher: HttpFetcher = async (url) => {
+      requestedUrls.push(url);
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            chart: {
+              result: [
+                {
+                  meta: {
+                    symbol: 'AAPL',
+                    regularMarketPrice: 229.45,
+                    chartPreviousClose: 100.0,
+                    regularMarketDayHigh: 231.0,
+                    regularMarketDayLow: 226.0,
+                    regularMarketTime: 1712070000, // 2024-04-02 UTC
+                  },
+                  timestamp: [1711983600, 1712070000], // 2024-04-01 UTC, 2024-04-02 UTC
+                  indicators: {
+                    quote: [
+                      {
+                        open: [223.0, 226.5],
+                        high: [225.0, 231.0],
+                        low: [222.0, 226.0],
+                        close: [224.0, 229.45],
+                        volume: [40000000, 42000000],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          };
+        },
+      };
+    };
+
+    const provider = new YahooFinanceProvider(
+      mockFetcher,
+      'https://query1.finance.yahoo.com'
+    );
+
+    // 1) getCandles (range=2y) populates recentCandleQuotes with daily previousClose = 224.0
+    const candles = await provider.getCandles({
+      ticker: 'AAPL',
+      timeframe: '1D',
+      limit: 120,
+    });
+    expect(candles).toHaveLength(2);
+    expect(requestedUrls[0]).toContain('interval=1d&range=2y');
+
+    const cachedQuote = await provider.getQuote('AAPL');
+    expect(requestedUrls).toHaveLength(1);
+    expect(cachedQuote.previousClose).toBe(224.0);
+    expect(cachedQuote.change).toBe(5.45);
+
+    // 2) Direct getQuote (range=5d) without cached candle quote also resolves previousClose = 224.0
+    const uncachedProvider = new YahooFinanceProvider(
+      mockFetcher,
+      'https://query1.finance.yahoo.com'
+    );
+    const directQuote = await uncachedProvider.getQuote('AAPL');
+    expect(requestedUrls[1]).toContain('interval=1d&range=5d');
+    expect(directQuote.previousClose).toBe(224.0);
+    expect(directQuote.change).toBe(5.45);
+  });
+
+  it('uses last completed daily close when regularMarketTime is on a newer UTC day and prioritizes meta.previousClose (AUD-003)', async () => {
+    let mode: 'newer-day' | 'meta-prev' = 'newer-day';
+    const mockFetcher: HttpFetcher = async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        if (mode === 'newer-day') {
+          return {
+            chart: {
+              result: [
+                {
+                  meta: {
+                    symbol: 'AAPL',
+                    regularMarketPrice: 232.0,
+                    chartPreviousClose: 100.0,
+                    regularMarketTime: 1712156400, // 2024-04-03 UTC (strictly newer than lastBar)
+                  },
+                  timestamp: [1711983600, 1712070000], // 2024-04-01 UTC, 2024-04-02 UTC
+                  indicators: {
+                    quote: [
+                      {
+                        open: [223.0, 226.5],
+                        high: [225.0, 231.0],
+                        low: [222.0, 226.0],
+                        close: [224.0, 229.45],
+                        volume: [40000000, 42000000],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          };
+        }
+        return {
+          chart: {
+            result: [
+              {
+                meta: {
+                  symbol: 'MSFT',
+                  regularMarketPrice: 425.0,
+                  previousClose: 420.5,
+                  chartPreviousClose: 100.0,
+                  regularMarketTime: 1712070000,
+                },
+                timestamp: [1711983600, 1712070000],
+                indicators: {
+                  quote: [
+                    {
+                      open: [418.0, 421.0],
+                      high: [422.0, 426.0],
+                      low: [417.0, 420.0],
+                      close: [419.0, 425.0],
+                      volume: [20000000, 22000000],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        };
+      },
+    });
+
+    const provider = new YahooFinanceProvider(mockFetcher);
+    const quoteNewerDay = await provider.getQuote('AAPL');
+    expect(quoteNewerDay.previousClose).toBe(229.45);
+    expect(quoteNewerDay.change).toBe(2.55);
+
+    mode = 'meta-prev';
+    const quoteMetaPrev = await provider.getQuote('MSFT');
+    expect(quoteMetaPrev.previousClose).toBe(420.5);
+    expect(quoteMetaPrev.change).toBe(4.5);
+  });
+
+  it('does NOT populate recentCandleQuotes from 15m intraday getCandles responses (AUD-003)', async () => {
+    const requestedUrls: string[] = [];
+    const mockFetcher: HttpFetcher = async (url) => {
+      requestedUrls.push(url);
+      if (url.includes('interval=15m')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              chart: {
+                result: [
+                  {
+                    meta: {
+                      symbol: 'AAPL',
+                      regularMarketPrice: 229.45,
+                      chartPreviousClose: 200.0, // 1mo range anchor, must NOT leak into getQuote cache
+                      regularMarketTime: 1712070000,
+                    },
+                    timestamp: [1712069100, 1712070000],
+                    indicators: {
+                      quote: [
+                        {
+                          open: [228.5, 229.0],
+                          high: [229.2, 229.6],
+                          low: [228.3, 228.9],
+                          close: [229.0, 229.45],
+                          volume: [1000000, 1200000],
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            };
+          },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            chart: {
+              result: [
+                {
+                  meta: {
+                    symbol: 'AAPL',
+                    regularMarketPrice: 229.45,
+                    chartPreviousClose: 100.0,
+                    regularMarketTime: 1712070000,
+                  },
+                  timestamp: [1711983600, 1712070000],
+                  indicators: {
+                    quote: [
+                      {
+                        open: [223.0, 226.5],
+                        high: [225.0, 231.0],
+                        low: [222.0, 226.0],
+                        close: [224.0, 229.45],
+                        volume: [40000000, 42000000],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          };
+        },
+      };
+    };
+
+    const provider = new YahooFinanceProvider(
+      mockFetcher,
+      'https://query1.finance.yahoo.com'
+    );
+    await provider.getCandles({ ticker: 'AAPL', timeframe: '15m', limit: 50 });
+    expect(requestedUrls[0]).toContain('interval=15m&range=1mo');
+
+    const quote = await provider.getQuote('AAPL');
+    expect(requestedUrls).toHaveLength(2);
+    expect(requestedUrls[1]).toContain('interval=1d&range=5d');
+    expect(quote.previousClose).toBe(224.0);
+    expect(quote.change).toBe(5.45);
+  });
 });
 
 describe('ResilientMarketDataProvider & MarketStore hot-swapping', () => {
@@ -340,5 +571,65 @@ describe('ResilientMarketDataProvider & MarketStore hot-swapping', () => {
     const secondQuote = await resilient.getQuote('AAPL');
     // Must preserve the real $234.56 price, never reverting to fake demo $210.22
     expect(secondQuote.price).toBe(234.56);
+  });
+
+  it('rejects uncached MSFT getCandles with HTTP 429 after primary candles succeeded on AAPL rather than falling back to demo candles (AUD-005)', async () => {
+    const demoFallback = new DeterministicDemoProvider();
+    const fallbackCandlesSpy = vi.spyOn(demoFallback, 'getCandles');
+
+    const aaplCandles = [
+      {
+        timestamp: 1711983600,
+        open: 223.0,
+        high: 225.0,
+        low: 222.0,
+        close: 224.0,
+        volume: 40000000,
+      },
+    ];
+
+    let aaplCalls = 0;
+    const getCandlesMock = vi.fn(async (options: { ticker: string }) => {
+      if (options.ticker.toUpperCase() === 'AAPL') {
+        aaplCalls += 1;
+        if (aaplCalls === 1) {
+          return aaplCandles;
+        }
+        throw new Error('Yahoo Finance candle request failed (429)');
+      }
+      throw new Error('Yahoo Finance candle request failed (429)');
+    });
+
+    const primaryProvider: MarketDataProvider = {
+      id: 'live-yahoo',
+      getQuote: vi.fn(),
+      getCandles: getCandlesMock,
+      searchTickers: vi.fn().mockResolvedValue([]),
+    };
+
+    const resilient = new ResilientMarketDataProvider(
+      primaryProvider,
+      demoFallback
+    );
+
+    // Primary succeeds on AAPL
+    const initialAapl = await resilient.getCandles({
+      ticker: 'AAPL',
+      timeframe: '1D',
+    });
+    expect(initialAapl).toEqual(aaplCandles);
+
+    // Uncached MSFT fails with 429 on initial call and retry -> must reject with 429, never demo candles
+    await expect(
+      resilient.getCandles({ ticker: 'MSFT', timeframe: '1D' })
+    ).rejects.toThrow('429');
+
+    // Cached AAPL still returns lastGoodCandles on 429 instead of demo candles
+    const cachedAapl = await resilient.getCandles({
+      ticker: 'AAPL',
+      timeframe: '1D',
+    });
+    expect(cachedAapl).toEqual(aaplCandles);
+    expect(fallbackCandlesSpy).not.toHaveBeenCalled();
   });
 });

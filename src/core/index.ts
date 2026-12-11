@@ -38,6 +38,7 @@ export * from './stores/alertStore';
 export * from './stores/preferencesStore';
 
 export * from './indicators/technicalIndicators';
+export * from './indicators/futureCoordinates';
 export * from './analytics/tickerReport';
 export * from './analytics/macroMetrics';
 export * from './analytics/macroEvaluation';

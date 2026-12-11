@@ -19,6 +19,10 @@ export interface UseWorkspaceShortcutsParams {
   onExitMacroView?: () => void;
   onToggleNewsView?: () => void;
   onExitNewsView?: () => void;
+  isMobileSidebarOpen?: boolean;
+  onCloseMobileSidebar?: () => void;
+  onToggleSidebar?: () => void;
+  onOpenSidebarForSearch?: () => void;
 }
 
 const TIMEFRAME_SHORTCUT_MAP: Record<string, Timeframe> = {
@@ -42,6 +46,10 @@ export function useWorkspaceShortcuts({
   onExitMacroView,
   onToggleNewsView,
   onExitNewsView,
+  isMobileSidebarOpen,
+  onCloseMobileSidebar,
+  onToggleSidebar,
+  onOpenSidebarForSearch,
 }: UseWorkspaceShortcutsParams): void {
   useEffect(() => {
     if (typeof globalThis.addEventListener !== 'function') {
@@ -57,6 +65,23 @@ export function useWorkspaceShortcuts({
         Boolean(target?.isContentEditable);
 
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) {
+          return;
+        }
+        const hasBlockingOverlay =
+          typeof document !== 'undefined' &&
+          Boolean(
+            document.querySelector(
+              '[aria-modal="true"], [data-testid="popover-backdrop"]'
+            )
+          );
+        if (hasBlockingOverlay) {
+          return;
+        }
+        if (isMobileSidebarOpen && onCloseMobileSidebar) {
+          onCloseMobileSidebar();
+          return;
+        }
         annotationStore.getState().setActiveTool(null);
         annotationStore.getState().selectAnnotation(null);
         if (activeViewMode === 'macro') {
@@ -73,7 +98,9 @@ export function useWorkspaceShortcuts({
 
       if (e.key === '/') {
         e.preventDefault();
-        if (preferencesStore.getState().preferences.isSidebarCollapsed) {
+        if (onOpenSidebarForSearch) {
+          onOpenSidebarForSearch();
+        } else if (preferencesStore.getState().preferences.isSidebarCollapsed) {
           void preferencesStore
             .getState()
             .updatePreferences({ isSidebarCollapsed: false });
@@ -101,10 +128,14 @@ export function useWorkspaceShortcuts({
       const keyLower = e.key.toLowerCase();
       if (keyLower === 'b') {
         e.preventDefault();
-        const isCollapsed = preferencesStore.getState().preferences.isSidebarCollapsed;
-        void preferencesStore.getState().updatePreferences({
-          isSidebarCollapsed: !isCollapsed,
-        });
+        if (onToggleSidebar) {
+          onToggleSidebar();
+        } else {
+          const isCollapsed = preferencesStore.getState().preferences.isSidebarCollapsed;
+          void preferencesStore.getState().updatePreferences({
+            isSidebarCollapsed: !isCollapsed,
+          });
+        }
         return;
       }
 
@@ -184,5 +215,9 @@ export function useWorkspaceShortcuts({
     onExitMacroView,
     onToggleNewsView,
     onExitNewsView,
+    isMobileSidebarOpen,
+    onCloseMobileSidebar,
+    onToggleSidebar,
+    onOpenSidebarForSearch,
   ]);
 }

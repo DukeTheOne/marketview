@@ -5,6 +5,11 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import {
+  buildExtractiveArticleSummary,
+  buildSafeTickerMentionRegex,
+  escapeRegExpLiteral,
+} from '../core/analytics/newsScoring';
 
 const ROOT_DIR = path.resolve(process.cwd());
 
@@ -21,6 +26,16 @@ interface NewsApiModule {
   ALLOWED_NEWS_FEED_URLS: Set<string>;
   FEED_CACHE_CONTROL_HEADER: string;
   TICKER_SYMBOL_REGEX: RegExp;
+  escapeRegExpLiteral: (value: string) => string;
+  buildSafeTickerMentionRegex: (rawTicker: string) => RegExp | null;
+  touchBoundedCache: <K, V>(map: Map<K, V> | null | undefined, key: K) => V | undefined;
+  setBoundedCache: <K, V>(
+    map: Map<K, V> | null | undefined,
+    key: K,
+    value: V,
+    maxEntries: number,
+    isExpiredFn?: (value: V) => boolean
+  ) => void;
   validateArticleFetchUrl: (rawUrl: string) => string | null;
   getArticleSourcePriority: (rawUrl: string) => number;
   extractArticleContentFromHtml: (
@@ -40,7 +55,7 @@ interface NewsApiModule {
     fetchImpl: typeof fetch,
     articleExtractCache?: Map<string, { result: unknown; timestamp: number }>,
     articleExtractInFlight?: Map<string, Promise<unknown>>,
-    options?: { ttlMs?: number; timeoutMs?: number }
+    options?: { ttlMs?: number; timeoutMs?: number; maxCacheEntries?: number }
   ) => Promise<{
     clusterId: string;
     extractedText: string;
@@ -53,6 +68,15 @@ interface NewsApiModule {
     feedTtlMs?: number;
     tickerTtlMs?: number;
     curateTtlMs?: number;
+    maxCacheEntries?:
+      | number
+      | {
+          ticker?: number;
+          earnings?: number;
+          curate?: number;
+          articleExtract?: number;
+          storySummary?: number;
+        };
     env?: Record<string, string | undefined>;
   }) => ((
     req: {
@@ -105,6 +129,8 @@ interface NewsApiModule {
 interface ProdServerModule {
   ALLOWED_NEWS_FEEDS: ReadonlyArray<{ id: string; url: string }>;
   TICKER_SYMBOL_REGEX: RegExp;
+  escapeRegExpLiteral: (value: string) => string;
+  buildSafeTickerMentionRegex: (rawTicker: string) => RegExp | null;
   isNewsProxyRequest: (rawUrl: string) => boolean;
   createMarketViewServer: (options?: {
     distDir?: string;
@@ -1826,5 +1852,354 @@ describe('Milestone 24: News & LLM Curation Proxy Security, Caching & Runtimes',
     expect(json.briefs.headline?.keyPoints).toHaveLength(2);
     expect(json.briefs.headline?.marketImpact).toContain('Treasury yields');
     expect(json.stories[0]?.articleSummary).toContain('Blackwell clusters');
+  });
+
+  it('AUD-002: guards decodeXmlEntities out-of-range code points, safely escapes ticker regexes, and validates story-summary relatedTickers', async () => {
+    const {
+      parseNewsRssXml,
+      createNewsProxyHandler,
+      buildSafeTickerMentionRegex: serverBuildSafeRegex,
+      escapeRegExpLiteral: serverEscapeRegExp,
+    } = await importNewsApi();
+
+    // 1. Out-of-range numeric XML entities must not throw RangeError
+    const xmlWithInvalidEntities = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>Markets steady &#x110000; amid &#9999999; rate watch &#x2019; update</title>
+      <link>https://www.reuters.com/markets/test-xml-entities</link>
+      <description>Out-of-range entities &#x110000; and &#9999999; remain harmless.</description>
+      <pubDate>Mon, 08 Dec 2026 12:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>`;
+
+    const parsed = parseNewsRssXml(xmlWithInvalidEntities, {
+      sourceId: 'reuters-markets',
+      sourceName: 'Reuters',
+      sourceTier: 1,
+      feedCategoryHint: 'headline',
+    });
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]?.title).toContain('&#x110000;');
+    expect(parsed[0]?.title).toContain('&#9999999;');
+    expect(parsed[0]?.title).toContain('’');
+
+    // 2. Safe ticker mention regex matches index/dotted symbols & never throws on regex metacharacters
+    expect(escapeRegExpLiteral('^VIX(1)+[2]')).toBe('\\^VIX\\(1\\)\\+\\[2\\]');
+    expect(serverEscapeRegExp('^VIX(1)+[2]')).toBe('\\^VIX\\(1\\)\\+\\[2\\]');
+
+    const vixRegex = buildSafeTickerMentionRegex('^VIX');
+    expect(vixRegex).not.toBeNull();
+    expect(vixRegex?.test('Stocks fell as ^VIX jumped 12%.')).toBe(true);
+    expect(vixRegex?.test('^VIX surged at the open.')).toBe(true);
+    expect(serverBuildSafeRegex('^VIX')?.test('Stocks fell as ^VIX jumped 12%.')).toBe(true);
+
+    const brkRegex = buildSafeTickerMentionRegex('BRK.B');
+    expect(brkRegex?.test('Analysts noted BRK.B gained 2.1% today.')).toBe(true);
+    expect(brkRegex?.test('Analysts noted BRKXB gained 2.1% today.')).toBe(false);
+
+    expect(() => buildSafeTickerMentionRegex('NVDA(')).not.toThrow();
+    expect(() => buildSafeTickerMentionRegex('[BAD')).not.toThrow();
+    expect(buildSafeTickerMentionRegex('   ')).toBeNull();
+
+    expect(() =>
+      buildExtractiveArticleSummary({
+        title: 'Volatility spike',
+        extractedSentences: [
+          'Stocks fell as ^VIX jumped 12% during afternoon trading.',
+          'Equity desks hedged exposure across mega-cap tech.',
+          'Treasury yields held steady near 4.20% into the close.',
+        ],
+        relatedTickers: ['NVDA(', '[BAD', '^VIX'],
+      })
+    ).not.toThrow();
+
+    // 3. POST /api/news/story-summary sanitizes malformed relatedTickers and returns 200 clean output
+    const handler = createNewsProxyHandler({ env: {} });
+    const mockFetch = vi.fn<typeof fetch>(async () =>
+      new Response(
+        '<html><body><article><p>Stocks fell as ^VIX jumped 12% on macro volatility concerns.</p><p>Options desks reported heavier hedging demand across index products.</p><p>Bond yields finished little changed after the afternoon auction.</p></article></body></html>',
+        { status: 200 }
+      )
+    );
+
+    const res = await handler(
+      {
+        method: 'POST',
+        url: '/api/news/story-summary',
+        body: {
+          storyId: 'aud-002-vix-story',
+          title: 'Volatility Rises Across Equities',
+          primarySource: 'CNBC',
+          catalyst: 'macro',
+          sectors: ['macro_policy'],
+          relatedTickers: ['NVDA(', '[BAD', '^VIX', ' ^vix '],
+          sources: [
+            {
+              sourceName: 'CNBC',
+              url: 'https://www.cnbc.com/2026/12/08/vix-jump.html',
+              title: 'Volatility Rises Across Equities',
+            },
+          ],
+          rssSummary: 'Stocks fell as ^VIX jumped 12%.',
+        },
+      },
+      undefined,
+      mockFetch
+    );
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      curationMode: string;
+      articleSummary: string;
+      whyItMatters: string;
+    };
+    expect(json.curationMode).toBe('deterministic');
+    expect(json.articleSummary).toContain('^VIX');
+    expect(json.articleSummary).not.toContain('NVDA(');
+    expect(json.articleSummary).not.toContain('[BAD');
+    expect(json.whyItMatters).toContain('^VIX');
+    expect(json.whyItMatters).not.toContain('NVDA(');
+    expect(json.whyItMatters).not.toContain('[BAD');
+  });
+
+  it('AUD-012: bounds tickerCache, earningsCache, curateCache, storySummaryCache, and articleExtractCache with LRU + expired eviction', async () => {
+    const {
+      createNewsProxyHandler,
+      fetchAndExtractClusterArticle,
+      setBoundedCache,
+      touchBoundedCache,
+    } = await importNewsApi();
+
+    // 1. Direct helper behavior: purges expired entries before LRU eviction and updates recency on touch
+    const directMap = new Map<string, { val: string; expired: boolean }>();
+    setBoundedCache(
+      directMap,
+      'k1',
+      { val: 'v1', expired: true },
+      2,
+      (entry) => entry.expired
+    );
+    setBoundedCache(
+      directMap,
+      'k2',
+      { val: 'v2', expired: false },
+      2,
+      (entry) => entry.expired
+    );
+    // Inserting k3 should purge expired k1 first, preserving fresh k2
+    setBoundedCache(
+      directMap,
+      'k3',
+      { val: 'v3', expired: false },
+      2,
+      (entry) => entry.expired
+    );
+    expect([...directMap.keys()]).toEqual(['k2', 'k3']);
+
+    // Touch k2 so k3 becomes LRU, then insert k4 -> k3 evicted, k2 & k4 kept
+    expect(touchBoundedCache(directMap, 'k2')).toEqual({ val: 'v2', expired: false });
+    setBoundedCache(
+      directMap,
+      'k4',
+      { val: 'v4', expired: false },
+      2,
+      (entry) => entry.expired
+    );
+    expect([...directMap.keys()]).toEqual(['k2', 'k4']);
+
+    // 2. Bound articleExtractCache inside fetchAndExtractClusterArticle
+    const extractCache = new Map<string, { result: unknown; timestamp: number }>();
+    const extractInFlight = new Map<string, Promise<unknown>>();
+    const articleFetchMock = vi.fn<typeof fetch>(async (input) =>
+      new Response(
+        `<html><body><article><p>Article body for ${String(input)} with enough financial detail to extract cleanly.</p></article></body></html>`,
+        { status: 200 }
+      )
+    );
+    const makeArticleCluster = (n: number) => ({
+      clusterId: `art-${n}`,
+      sources: [
+        {
+          sourceName: 'CNBC',
+          url: `https://www.cnbc.com/2026/12/08/story-${n}.html`,
+        },
+      ],
+    });
+
+    await fetchAndExtractClusterArticle(
+      makeArticleCluster(1),
+      articleFetchMock,
+      extractCache,
+      extractInFlight,
+      { maxCacheEntries: 2 }
+    );
+    await fetchAndExtractClusterArticle(
+      makeArticleCluster(2),
+      articleFetchMock,
+      extractCache,
+      extractInFlight,
+      { maxCacheEntries: 2 }
+    );
+    // Fresh HIT on story-1 touches it (story-2 becomes oldest)
+    await fetchAndExtractClusterArticle(
+      makeArticleCluster(1),
+      articleFetchMock,
+      extractCache,
+      extractInFlight,
+      { maxCacheEntries: 2 }
+    );
+    expect(articleFetchMock).toHaveBeenCalledTimes(2);
+
+    // Adding story-3 evicts story-2 while keeping story-1 & story-3
+    await fetchAndExtractClusterArticle(
+      makeArticleCluster(3),
+      articleFetchMock,
+      extractCache,
+      extractInFlight,
+      { maxCacheEntries: 2 }
+    );
+    expect(extractCache.size).toBe(2);
+    expect(articleFetchMock).toHaveBeenCalledTimes(3);
+
+    // story-1 and story-3 remain HITs
+    await fetchAndExtractClusterArticle(
+      makeArticleCluster(1),
+      articleFetchMock,
+      extractCache,
+      extractInFlight,
+      { maxCacheEntries: 2 }
+    );
+    await fetchAndExtractClusterArticle(
+      makeArticleCluster(3),
+      articleFetchMock,
+      extractCache,
+      extractInFlight,
+      { maxCacheEntries: 2 }
+    );
+    expect(articleFetchMock).toHaveBeenCalledTimes(3);
+
+    // story-2 was evicted -> triggers new fetch
+    await fetchAndExtractClusterArticle(
+      makeArticleCluster(2),
+      articleFetchMock,
+      extractCache,
+      extractInFlight,
+      { maxCacheEntries: 2 }
+    );
+    expect(articleFetchMock).toHaveBeenCalledTimes(4);
+
+    // 3. Bound tickerCache, earningsCache, curateCache, and storySummaryCache in createNewsProxyHandler
+    const handler = createNewsProxyHandler({
+      maxCacheEntries: 2,
+      env: { GEMINI_API_KEY: 'test-gemini-key' },
+    });
+
+    const multiFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes('feeds.finance.yahoo.com')) {
+        return new Response(
+          buildSampleRssXml('Ticker update', 'https://finance.yahoo.com/news/test.html'),
+          { status: 200, headers: { 'content-type': 'application/rss+xml' } }
+        );
+      }
+      if (url.includes('data.sec.gov/submissions')) {
+        return new Response(
+          JSON.stringify({
+            filings: {
+              recent: {
+                form: ['10-Q'],
+                filingDate: ['2026-11-01'],
+                reportDate: ['2026-09-30'],
+                accessionNumber: ['0000320193-26-000101'],
+                primaryDocument: ['aapl-20260930.htm'],
+                items: [''],
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        briefs: {
+                          headline: {
+                            overallTone: 'Risk-On',
+                            summary: 'AI demand remains resilient across mega-cap tech.',
+                          },
+                        },
+                        stories: [],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    // 3a. tickerCache (max 2)
+    expect((await handler({ url: '/api/news/ticker?symbol=AAPL' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect((await handler({ url: '/api/news/ticker?symbol=MSFT' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect((await handler({ url: '/api/news/ticker?symbol=AAPL' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect((await handler({ url: '/api/news/ticker?symbol=NVDA' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect((await handler({ url: '/api/news/ticker?symbol=AAPL' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect((await handler({ url: '/api/news/ticker?symbol=NVDA' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect((await handler({ url: '/api/news/ticker?symbol=MSFT' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+
+    // 3b. earningsCache (max 2)
+    expect((await handler({ url: '/api/news/earnings?symbol=AAPL' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect((await handler({ url: '/api/news/earnings?symbol=MSFT' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect((await handler({ url: '/api/news/earnings?symbol=AAPL' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect((await handler({ url: '/api/news/earnings?symbol=NVDA' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect((await handler({ url: '/api/news/earnings?symbol=AAPL' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect((await handler({ url: '/api/news/earnings?symbol=NVDA' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect((await handler({ url: '/api/news/earnings?symbol=MSFT' }, undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+
+    // 3c. curateCache (max 2)
+    const makeCurateReq = (id: string) => ({
+      method: 'POST',
+      url: '/api/news/curate',
+      body: { mode: 'market', candidates: [{ clusterId: id, title: `Story ${id}` }] },
+    });
+    expect((await handler(makeCurateReq('c1'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect((await handler(makeCurateReq('c2'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect((await handler(makeCurateReq('c1'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect((await handler(makeCurateReq('c3'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect((await handler(makeCurateReq('c1'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect((await handler(makeCurateReq('c3'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect((await handler(makeCurateReq('c2'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+
+    // 3d. storySummaryCache (max 2)
+    const makeSummaryReq = (storyId: string) => ({
+      method: 'POST',
+      url: '/api/news/story-summary',
+      body: {
+        storyId,
+        title: `Headline ${storyId}`,
+        rssSummary: `Summary details for ${storyId}.`,
+        sources: [],
+      },
+    });
+    expect((await handler(makeSummaryReq('s1'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect((await handler(makeSummaryReq('s2'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect((await handler(makeSummaryReq('s1'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect((await handler(makeSummaryReq('s3'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
+    expect((await handler(makeSummaryReq('s1'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect((await handler(makeSummaryReq('s3'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('HIT');
+    expect((await handler(makeSummaryReq('s2'), undefined, multiFetch)).headers.get('X-MarketView-Cache')).toBe('MISS');
   });
 });

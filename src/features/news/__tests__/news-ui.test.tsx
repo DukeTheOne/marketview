@@ -1487,3 +1487,196 @@ describe('Milestone 28: Full-Article Story Summaries & High-Signal Briefs UI', (
     }
   });
 });
+
+describe('Milestone 29 (AUD-016): Layered Escape Dismissal for Modals & Popovers', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (globalThis as any).document;
+  });
+
+  it('closes NewsAiSettingsModal via capture-phase Escape without invoking onExitNewsView / onExitMacroView, and blocks Escape when [aria-modal="true"] or [data-testid="popover-backdrop"] is active', () => {
+    type ListenerEntry = { cb: (e: any) => void; capture: boolean };
+    const entries: ListenerEntry[] = [];
+    const prevAdd = (globalThis as any).addEventListener;
+    const prevRemove = (globalThis as any).removeEventListener;
+    const prevDocument = (globalThis as any).document;
+
+    (globalThis as any).addEventListener = (
+      evt: string,
+      cb: (e: any) => void,
+      options?: boolean | { capture?: boolean }
+    ) => {
+      if (evt !== 'keydown') return;
+      const capture =
+        typeof options === 'boolean' ? options : Boolean(options?.capture);
+      entries.push({ cb, capture });
+    };
+    (globalThis as any).removeEventListener = (
+      evt: string,
+      cb: (e: any) => void,
+      options?: boolean | { capture?: boolean }
+    ) => {
+      if (evt !== 'keydown') return;
+      const capture =
+        typeof options === 'boolean' ? options : Boolean(options?.capture);
+      const idx = entries.findIndex(
+        (item) => item.cb === cb && item.capture === capture
+      );
+      if (idx >= 0) entries.splice(idx, 1);
+    };
+
+    const internals = (React as any)
+      .__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+    const oldH = internals?.H;
+    const capturedEffects: Array<() => void | (() => void)> = [];
+    const cleanups: Array<() => void> = [];
+
+    if (internals) {
+      internals.H = {
+        ...(oldH ?? {}),
+        useState: <T,>(init: T | (() => T)) => [
+          typeof init === 'function' ? (init as () => T)() : init,
+          vi.fn(),
+        ],
+        useEffect: (fn: () => void | (() => void)) => {
+          capturedEffects.push(fn);
+        },
+      };
+    }
+
+    const repo = new InMemoryStorageRepository();
+    const marketStore = createMarketStore(new DeterministicDemoProvider());
+    const annotationStore = createAnnotationStore(repo);
+    const preferencesStore = createPreferencesStore(repo);
+
+    const onCloseModal = vi.fn();
+    const onExitNewsView = vi.fn();
+    const onExitMacroView = vi.fn();
+
+    try {
+      // 1. Mount NewsAiSettingsModal (isOpen: true) + useWorkspaceShortcuts (news mode)
+      NewsAiSettingsModal({
+        isOpen: true,
+        serverLlmStatus: {
+          serverLlmConfigured: false,
+          provider: 'none',
+          model: null,
+        },
+        byokConfig: DEFAULT_BYOK_LLM_CONFIG,
+        onSave: vi.fn(),
+        onClear: vi.fn(),
+        onClose: onCloseModal,
+      });
+
+      useWorkspaceShortcuts({
+        activeViewMode: 'news',
+        annotationStore,
+        marketStore,
+        preferencesStore,
+        onToggleSplitPanel: vi.fn(),
+        onSelectDaily1D: vi.fn(),
+        onSelectHistoricalTimeframe: vi.fn(),
+        onExitNewsView,
+        onExitMacroView,
+      });
+
+      for (const eff of capturedEffects) {
+        const cleanup = eff();
+        if (typeof cleanup === 'function') cleanups.push(cleanup);
+      }
+
+      // Modal registered a capture-phase keydown listener on globalThis
+      expect(entries.some((item) => item.capture === true)).toBe(true);
+      expect(entries.some((item) => item.capture === false)).toBe(true);
+
+      const dispatchEscape = () => {
+        const evt = {
+          key: 'Escape',
+          target: null,
+          metaKey: false,
+          ctrlKey: false,
+          altKey: false,
+          defaultPrevented: false,
+          propagationStopped: false,
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+          stopPropagation() {
+            this.propagationStopped = true;
+          },
+        };
+        for (const entry of entries.filter((e) => e.capture)) {
+          entry.cb(evt);
+        }
+        for (const entry of entries.filter((e) => !e.capture)) {
+          entry.cb(evt);
+        }
+        return evt;
+      };
+
+      const modalEscapeEvt = dispatchEscape();
+      expect(modalEscapeEvt.defaultPrevented).toBe(true);
+      expect(modalEscapeEvt.propagationStopped).toBe(true);
+      expect(onCloseModal).toHaveBeenCalledTimes(1);
+      expect(onExitNewsView).not.toHaveBeenCalled();
+      expect(onExitMacroView).not.toHaveBeenCalled();
+
+      // Clean up modal + shortcut listeners before testing popover/macro guards
+      while (cleanups.length > 0) {
+        cleanups.pop()?.();
+      }
+      expect(entries).toHaveLength(0);
+
+      // 2. Test [data-testid="popover-backdrop"] / [aria-modal="true"] guard in macro mode
+      capturedEffects.length = 0;
+      let activeOverlaySelectorMatch: Record<string, unknown> | null = {
+        dataset: { testid: 'popover-backdrop' },
+      };
+      (globalThis as any).document = {
+        querySelector: vi.fn((selector: string) => {
+          expect(selector).toContain('[aria-modal="true"]');
+          expect(selector).toContain('[data-testid="popover-backdrop"]');
+          return activeOverlaySelectorMatch;
+        }),
+      };
+
+      useWorkspaceShortcuts({
+        activeViewMode: 'macro',
+        annotationStore,
+        marketStore,
+        preferencesStore,
+        onToggleSplitPanel: vi.fn(),
+        onSelectDaily1D: vi.fn(),
+        onSelectHistoricalTimeframe: vi.fn(),
+        onExitNewsView,
+        onExitMacroView,
+      });
+
+      for (const eff of capturedEffects) {
+        const cleanup = eff();
+        if (typeof cleanup === 'function') cleanups.push(cleanup);
+      }
+
+      // While popover-backdrop is active, Escape does NOT exit macro view
+      dispatchEscape();
+      expect(onExitMacroView).not.toHaveBeenCalled();
+
+      // Once popover-backdrop is dismissed, Escape exits macro view cleanly
+      activeOverlaySelectorMatch = null;
+      dispatchEscape();
+      expect(onExitMacroView).toHaveBeenCalledTimes(1);
+    } finally {
+      while (cleanups.length > 0) {
+        cleanups.pop()?.();
+      }
+      if (internals) internals.H = oldH;
+      (globalThis as any).addEventListener = prevAdd;
+      (globalThis as any).removeEventListener = prevRemove;
+      if (prevDocument === undefined) {
+        delete (globalThis as any).document;
+      } else {
+        (globalThis as any).document = prevDocument;
+      }
+    }
+  });
+});
