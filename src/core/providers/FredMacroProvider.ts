@@ -8,7 +8,7 @@ import {
 } from '../schemas/macro';
 import type { MacroDataProvider } from './MacroDataProvider';
 
-export const FRED_PROXY_TIMEOUT_MS = 6000;
+export const FRED_PROXY_TIMEOUT_MS = 25_000;
 
 export type MacroTextFetcher = (url: string) => Promise<string>;
 

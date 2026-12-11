@@ -106,7 +106,7 @@ function createConfiguredMacroProvider(): MacroDataProvider {
   }
   return new CachedMacroDataProvider(
     new ResilientMacroDataProvider(new FredMacroProvider(), demoFallback),
-    { seriesTtlMs: 3_600_000 }
+    { seriesTtlMs: 3_600_000, fallbackTtlMs: 60_000 }
   );
 }
 

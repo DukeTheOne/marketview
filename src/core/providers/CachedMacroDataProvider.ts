@@ -10,6 +10,8 @@ import type { MacroDataProvider } from './MacroDataProvider';
 export interface CachedMacroProviderOptions {
   /** Cache TTL in milliseconds (default: 3_600_000 = 1 hour) */
   seriesTtlMs?: number;
+  /** Optional shorter TTL in milliseconds for `source: 'demo'` fallback snapshots */
+  fallbackTtlMs?: number;
   now?: () => number;
 }
 
@@ -29,6 +31,7 @@ export class CachedMacroDataProvider implements MacroDataProvider {
   public readonly id: string;
   private readonly inner: MacroDataProvider;
   private readonly seriesTtlMs: number;
+  private readonly fallbackTtlMs: number;
   private readonly now: () => number;
 
   private readonly seriesCache = new Map<MacroIndicatorId, CacheEntry>();
@@ -47,6 +50,7 @@ export class CachedMacroDataProvider implements MacroDataProvider {
     this.inner = inner;
     this.id = `cached:${inner.id}`;
     this.seriesTtlMs = options.seriesTtlMs ?? 3_600_000;
+    this.fallbackTtlMs = options.fallbackTtlMs ?? this.seriesTtlMs;
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -70,9 +74,11 @@ export class CachedMacroDataProvider implements MacroDataProvider {
       .getSeries(validId)
       .then((snapshot) => {
         const validated = MacroSeriesSnapshotSchema.parse(snapshot);
+        const ttl =
+          validated.source === 'demo' ? this.fallbackTtlMs : this.seriesTtlMs;
         this.seriesCache.set(validId, {
           value: validated,
-          expiresAt: this.now() + this.seriesTtlMs,
+          expiresAt: this.now() + ttl,
         });
         return validated;
       })
@@ -115,15 +121,17 @@ export class CachedMacroDataProvider implements MacroDataProvider {
           MacroIndicatorId,
           MacroSeriesSnapshot
         >;
-        const expiresAt = this.now() + this.seriesTtlMs;
+        const writeNow = this.now();
 
         for (const def of MACRO_INDICATOR_CATALOG) {
           const snapshot = rawRecord[def.id];
           const validated = MacroSeriesSnapshotSchema.parse(snapshot);
+          const ttl =
+            validated.source === 'demo' ? this.fallbackTtlMs : this.seriesTtlMs;
           validatedRecord[def.id] = validated;
           this.seriesCache.set(def.id, {
             value: validated,
-            expiresAt,
+            expiresAt: writeNow + ttl,
           });
         }
 

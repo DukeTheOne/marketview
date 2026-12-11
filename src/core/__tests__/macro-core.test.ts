@@ -524,7 +524,7 @@ describe('Milestone 23: Headless Macro Scorecard & Deterministic Signal Core', (
   });
 
   describe('5. Providers, Resilience & Caching', () => {
-    it('DeterministicDemoMacroProvider returns valid estimated snapshots for all 12 indicators', async () => {
+    it('DeterministicDemoMacroProvider returns valid estimated snapshots for all 12 indicators and anchors to current date outside test env', async () => {
       const demo = new DeterministicDemoMacroProvider();
       const all = await demo.getAllSeries();
 
@@ -537,10 +537,23 @@ describe('Milestone 23: Headless Macro Scorecard & Deterministic Signal Core', (
         expect(snap.isEstimated).toBe(true);
         expect(snap.points.length).toBeGreaterThanOrEqual(50);
       }
+
+      // In non-test browser/runtime usage, anchor dynamically to current UTC date instead of 2025
+      vi.stubEnv('NODE_ENV', 'production');
+      vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 11, 12, 0, 0));
+      try {
+        const liveDemo = new DeterministicDemoMacroProvider();
+        const cpi = await liveDemo.getSeries('CPI_YOY');
+        const treasury = await liveDemo.getSeries('TREASURY_10Y');
+        expect(cpi.latest.date).toBe('2026-12-01');
+        expect(treasury.latest.date).toBe('2026-12-11');
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it('FredMacroProvider parses CSV to source=fred, isEstimated=false, and only latches disabled on 404/HTML', async () => {
-      expect(FRED_PROXY_TIMEOUT_MS).toBe(6000);
+      expect(FRED_PROXY_TIMEOUT_MS).toBe(25_000);
       resetMacroProxyState();
 
       const validCsv = buildMonthlyCsv('observation_date', 'UNRATE', [
@@ -693,6 +706,55 @@ describe('Milestone 23: Headless Macro Scorecard & Deterministic Signal Core', (
       currentTime += 3_600_001;
       await cached.getAllSeries();
       expect(getAllSpy).toHaveBeenCalledTimes(3);
+    });
+
+    it('CachedMacroDataProvider uses shorter fallbackTtlMs for demo snapshots and macroStore recovers to live FRED', async () => {
+      let currentTime = 1_000_000;
+      let serveLive = false;
+      const demo = new DeterministicDemoMacroProvider(
+        Math.floor(Date.UTC(2026, 11, 11) / 1000)
+      );
+      const demoAll = await demo.getAllSeries();
+      const fredAll = Object.fromEntries(
+        Object.entries(demoAll).map(([k, v]) => [
+          k,
+          { ...v, source: 'fred' as const, isEstimated: false },
+        ])
+      ) as Record<MacroIndicatorId, MacroSeriesSnapshot>;
+
+      const getAllSpy = vi.fn(async () => (serveLive ? fredAll : demoAll));
+      const inner: MacroDataProvider = {
+        id: 'fred+deterministic-demo-macro',
+        getSeries: async (id) => (serveLive ? fredAll[id] : demoAll[id]),
+        getAllSeries: getAllSpy,
+      };
+
+      const cached = new CachedMacroDataProvider(inner, {
+        seriesTtlMs: 3_600_000,
+        fallbackTtlMs: 60_000,
+        now: () => currentTime,
+      });
+
+      const store = createMacroStore(cached);
+      await store.getState().loadAll();
+      expect(getAllSpy).toHaveBeenCalledTimes(1);
+      expect(store.getState().seriesById.CPI_YOY?.source).toBe('demo');
+
+      // Within fallbackTtlMs, cached demo is returned without hitting upstream again
+      currentTime += 30_000;
+      await store.getState().loadAll();
+      expect(getAllSpy).toHaveBeenCalledTimes(1);
+
+      // Once fallbackTtlMs expires and upstream recovers, loadAll() upgrades to live FRED
+      serveLive = true;
+      currentTime += 31_000;
+      await store.getState().loadAll();
+      expect(getAllSpy).toHaveBeenCalledTimes(2);
+      expect(store.getState().seriesById.CPI_YOY?.source).toBe('fred');
+
+      // Once live FRED is loaded, subsequent loadAll() skips refetch within TTL
+      await store.getState().loadAll();
+      expect(getAllSpy).toHaveBeenCalledTimes(2);
     });
   });
 

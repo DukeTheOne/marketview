@@ -55,10 +55,15 @@ export function createMacroStore(initialProvider: MacroDataProvider): MacroStore
       const force = options?.force ?? false;
       const state = get();
 
+      const hasFallbackDemo =
+        currentProvider.id.includes('fred') &&
+        Object.values(state.seriesById).some((s) => s?.source === 'demo');
+
       if (
         !force &&
         state.hasLoadedOnce &&
-        Object.keys(state.seriesById).length > 0
+        Object.keys(state.seriesById).length > 0 &&
+        !hasFallbackDemo
       ) {
         return;
       }

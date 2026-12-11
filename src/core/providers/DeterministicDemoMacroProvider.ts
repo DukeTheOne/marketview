@@ -9,7 +9,7 @@ import {
 } from '../schemas/macro';
 import type { MacroDataProvider } from './MacroDataProvider';
 
-const DEFAULT_ANCHOR_TIMESTAMP_SEC = Math.floor(Date.UTC(2025, 2, 1) / 1000); // 2025-03-01
+const DEFAULT_TEST_ANCHOR_TIMESTAMP_SEC = Math.floor(Date.UTC(2025, 2, 1) / 1000); // 2025-03-01
 
 function formatUtcDate(date: Date): { date: string; timestamp: number } {
   const year = date.getUTCFullYear();
@@ -333,10 +333,25 @@ function buildRawDemoPoints(
  */
 export class DeterministicDemoMacroProvider implements MacroDataProvider {
   public readonly id = 'deterministic-demo-macro';
-  private readonly anchorTimestampSec: number;
+  private readonly fixedAnchorTimestampSec: number | null;
 
-  constructor(anchorTimestampSec = DEFAULT_ANCHOR_TIMESTAMP_SEC) {
-    this.anchorTimestampSec = anchorTimestampSec;
+  constructor(anchorTimestampSec?: number) {
+    if (anchorTimestampSec !== undefined) {
+      this.fixedAnchorTimestampSec = anchorTimestampSec;
+    } else if (
+      typeof process !== 'undefined' &&
+      process.env?.NODE_ENV === 'test'
+    ) {
+      // Fixed default anchor epoch in automated tests so macro snapshots stay deterministic
+      this.fixedAnchorTimestampSec = DEFAULT_TEST_ANCHOR_TIMESTAMP_SEC;
+    } else {
+      // In live browser usage, anchor offline fallback series dynamically to the current UTC date
+      this.fixedAnchorTimestampSec = null;
+    }
+  }
+
+  private resolveAnchorTimestampSec(): number {
+    return this.fixedAnchorTimestampSec ?? Math.floor(Date.now() / 1000);
   }
 
   public async getSeries(
@@ -344,12 +359,13 @@ export class DeterministicDemoMacroProvider implements MacroDataProvider {
   ): Promise<MacroSeriesSnapshot> {
     const validId = MacroIndicatorIdSchema.parse(indicatorId);
     const definition = MACRO_INDICATOR_BY_ID[validId];
-    const rawPoints = buildRawDemoPoints(validId, this.anchorTimestampSec);
+    const anchorSec = this.resolveAnchorTimestampSec();
+    const rawPoints = buildRawDemoPoints(validId, anchorSec);
     return buildMacroSeriesSnapshot(
       definition,
       rawPoints,
       'demo',
-      this.anchorTimestampSec
+      anchorSec
     );
   }
 
