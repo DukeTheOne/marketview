@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  ArrowUpDown,
   Check,
   FolderPlus,
+  GripVertical,
   ListFilter,
   Pencil,
   Plus,
@@ -9,7 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import type { TickerQuote, TickerSearchResult } from '../../core/schemas/market';
-import type { Watchlist } from '../../core/schemas/watchlist';
+import {
+  sortWatchlistTickers,
+  type Watchlist,
+  type WatchlistSortMode,
+} from '../../core/schemas/watchlist';
 
 export interface WatchlistSidebarProps {
   watchlists: Watchlist[];
@@ -42,6 +48,25 @@ export interface WatchlistSidebarProps {
    * ticker add while the narrow-viewport slide-over drawer is open.
    */
   onCloseMobileOverlay?: () => void;
+  sortMode?: WatchlistSortMode;
+  onChangeSortMode?: (mode: WatchlistSortMode) => void;
+  onReorderTicker?: (
+    watchlistId: string,
+    fromIndex: number,
+    toIndex: number
+  ) => Promise<void>;
+}
+
+export function computeReorderTargetIndex(
+  fromIndex: number,
+  targetIndex: number,
+  position: 'before' | 'after'
+): number {
+  const slotIndex = position === 'before' ? targetIndex : targetIndex + 1;
+  if (slotIndex === fromIndex || slotIndex === fromIndex + 1) {
+    return fromIndex;
+  }
+  return fromIndex < slotIndex ? slotIndex - 1 : slotIndex;
 }
 
 export function WatchlistSidebar({
@@ -63,6 +88,9 @@ export function WatchlistSidebar({
   responsiveOverlay = false,
   isMobileOverlayOpen = false,
   onCloseMobileOverlay,
+  sortMode,
+  onChangeSortMode,
+  onReorderTicker,
 }: WatchlistSidebarProps) {
   const [tickerInput, setTickerInput] = useState('');
   const [internalSearchResults, setInternalSearchResults] = useState<
@@ -79,6 +107,21 @@ export function WatchlistSidebar({
   const [isRenamingList, setIsRenamingList] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [localSortMode, setLocalSortMode] = useState<WatchlistSortMode>('custom');
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [dragOverTarget, setDragOverTarget] = useState<{
+    index: number;
+    position: 'before' | 'after';
+  } | null>(null);
+
+  const effectiveSortMode = sortMode ?? localSortMode;
+  const setEffectiveSortMode = (next: WatchlistSortMode) => {
+    if (onChangeSortMode) {
+      onChangeSortMode(next);
+    } else {
+      setLocalSortMode(next);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -109,6 +152,39 @@ export function WatchlistSidebar({
 
   const activeWatchlist =
     watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0];
+  const displayedTickers = sortWatchlistTickers(
+    activeWatchlist?.tickers ?? [],
+    effectiveSortMode,
+    quotesByTicker
+  );
+  const canDragReorder =
+    effectiveSortMode === 'custom' &&
+    Boolean(onReorderTicker) &&
+    Boolean(activeWatchlist);
+
+  const handleCycleSortMode = () => {
+    const nextMode: WatchlistSortMode =
+      effectiveSortMode === 'custom'
+        ? 'change_desc'
+        : effectiveSortMode === 'change_desc'
+          ? 'alpha_asc'
+          : 'custom';
+    setEffectiveSortMode(nextMode);
+  };
+
+  const sortButtonTitle =
+    effectiveSortMode === 'custom'
+      ? 'Order: Custom (drag to reorder)'
+      : effectiveSortMode === 'change_desc'
+        ? 'Sorted by % Change'
+        : 'Sorted A–Z';
+
+  const sortButtonLabel =
+    effectiveSortMode === 'custom'
+      ? ''
+      : effectiveSortMode === 'change_desc'
+        ? '% Chg'
+        : 'A–Z';
 
   const handleTickerInputChange = (rawVal: string) => {
     const val = rawVal.toUpperCase();
@@ -274,6 +350,23 @@ export function WatchlistSidebar({
           </div>
 
           <div className="flex items-center gap-1">
+            {activeWatchlist && (
+              <button
+                type="button"
+                data-testid="watchlist-sort-btn"
+                data-sort-mode={effectiveSortMode}
+                title={sortButtonTitle}
+                onClick={handleCycleSortMode}
+                className={`flex items-center gap-1 rounded px-1 py-1 text-[10px] font-medium transition ${
+                  effectiveSortMode !== 'custom'
+                    ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                }`}
+              >
+                <ArrowUpDown className="h-3 w-3" />
+                {sortButtonLabel && <span>{sortButtonLabel}</span>}
+              </button>
+            )}
             {activeWatchlist && (
               <button
                 type="button"
@@ -495,14 +588,103 @@ export function WatchlistSidebar({
 
       {/* Ticker Rows */}
       <div className="flex-1 overflow-y-auto divide-y divide-slate-800/60">
-        {activeWatchlist?.tickers.map((ticker) => {
+        {displayedTickers.map((ticker, idx) => {
           const quote = quotesByTicker[ticker];
           const isSelected = ticker === activeTicker;
           const isPositive = (quote?.change ?? 0) >= 0;
+          const effectiveDropPos =
+            canDragReorder &&
+            dragOverTarget &&
+            dragOverTarget.index === idx
+              ? dragOverTarget.position
+              : null;
+          const isEffectiveMove =
+            effectiveDropPos !== null &&
+            draggedIndex !== null &&
+            computeReorderTargetIndex(draggedIndex, idx, effectiveDropPos) !==
+              draggedIndex;
+          const dropBorderClass = !isEffectiveMove
+            ? ''
+            : effectiveDropPos === 'before'
+              ? 'border-t-2 border-t-emerald-400'
+              : 'border-b-2 border-b-emerald-400';
 
           return (
             <div
               key={ticker}
+              draggable={canDragReorder}
+              onDragStart={(e) => {
+                if (!canDragReorder) return;
+                setDraggedIndex(idx);
+                if (e.dataTransfer) {
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', String(idx));
+                }
+              }}
+              onDragOver={(e) => {
+                if (!canDragReorder) return;
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect?.();
+                const nextPos: 'before' | 'after' =
+                  rect && rect.height > 0 && e.clientY > 0
+                    ? e.clientY < rect.top + rect.height / 2
+                      ? 'before'
+                      : 'after'
+                    : draggedIndex !== null && draggedIndex < idx
+                      ? 'after'
+                      : 'before';
+                if (
+                  dragOverTarget?.index !== idx ||
+                  dragOverTarget?.position !== nextPos
+                ) {
+                  setDragOverTarget({ index: idx, position: nextPos });
+                }
+              }}
+              onDragLeave={() => {
+                if (dragOverTarget?.index === idx) {
+                  setDragOverTarget(null);
+                }
+              }}
+              onDrop={(e) => {
+                if (!canDragReorder || !activeWatchlist || !onReorderTicker) {
+                  return;
+                }
+                e.preventDefault();
+                const fallbackIdx = Number.parseInt(
+                  e.dataTransfer?.getData('text/plain') ?? '',
+                  10
+                );
+                const fromIdx =
+                  draggedIndex !== null
+                    ? draggedIndex
+                    : Number.isNaN(fallbackIdx)
+                      ? -1
+                      : fallbackIdx;
+                const rect = e.currentTarget.getBoundingClientRect?.();
+                const dropPos: 'before' | 'after' =
+                  rect && rect.height > 0 && e.clientY > 0
+                    ? e.clientY < rect.top + rect.height / 2
+                      ? 'before'
+                      : 'after'
+                    : dragOverTarget?.index === idx
+                      ? dragOverTarget.position
+                      : fromIdx >= 0 && fromIdx < idx
+                        ? 'after'
+                        : 'before';
+                const toIdx =
+                  fromIdx >= 0
+                    ? computeReorderTargetIndex(fromIdx, idx, dropPos)
+                    : -1;
+                if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+                  void onReorderTicker(activeWatchlist.id, fromIdx, toIdx);
+                }
+                setDraggedIndex(null);
+                setDragOverTarget(null);
+              }}
+              onDragEnd={() => {
+                setDraggedIndex(null);
+                setDragOverTarget(null);
+              }}
               onClick={() => {
                 onSelectTicker(ticker);
                 if (isMobileOverlayOpen) {
@@ -513,10 +695,16 @@ export function WatchlistSidebar({
                 isSelected
                   ? 'bg-emerald-500/10 border-l-2 border-l-emerald-400'
                   : 'hover:bg-slate-800/50'
-              }`}
+              } ${draggedIndex === idx ? 'opacity-50' : ''} ${dropBorderClass}`}
             >
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  {canDragReorder && (
+                    <GripVertical
+                      aria-hidden="true"
+                      className="hidden h-3 w-3 shrink-0 cursor-grab text-slate-600 opacity-0 transition group-hover:opacity-100 lg:inline-flex"
+                    />
+                  )}
                   <span className="font-mono text-sm font-bold text-slate-100">
                     {ticker}
                   </span>
@@ -568,7 +756,7 @@ export function WatchlistSidebar({
                       e.stopPropagation();
                       void onRemoveTicker(activeWatchlist.id, ticker);
                     }}
-                    className="opacity-0 group-hover:opacity-100 rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 transition"
+                    className="opacity-70 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100 rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 transition"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>

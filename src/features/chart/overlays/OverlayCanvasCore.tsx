@@ -52,6 +52,7 @@ export interface OverlayCanvasProps {
   onDismissAlert?: (id: string) => void;
   onDeleteAlert?: (id: string) => void;
   renderAlertsLayer?: (props: OverlayCanvasAlertsLayerSlotProps) => ReactNode;
+  areAnnotationsHidden?: boolean;
 }
 
 /**
@@ -88,6 +89,7 @@ export function OverlayCanvasCore({
   onDismissAlert,
   onDeleteAlert,
   renderAlertsLayer,
+  areAnnotationsHidden = false,
 }: OverlayCanvasProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [mousePoint, setMousePoint] = useState<ScreenPoint | null>(null);
@@ -310,6 +312,7 @@ export function OverlayCanvasCore({
   return (
     <div
       ref={rootRef}
+      data-annotations-hidden={areAnnotationsHidden ? 'true' : 'false'}
       className={`overlay-canvas-root absolute inset-0 z-15 ${
         activeTool || draggingAnchor
           ? 'pointer-events-auto cursor-crosshair'
@@ -335,55 +338,57 @@ export function OverlayCanvasCore({
         })}
 
       {/* Render existing annotations via their registered plugins */}
-      {tickerAnnotations.map((annotation) => {
-        const plugin = overlayPluginRegistry.get(annotation.type);
-        if (!plugin) return null;
+      {!areAnnotationsHidden &&
+        tickerAnnotations.map((annotation) => {
+          const plugin = overlayPluginRegistry.get(annotation.type);
+          if (!plugin) return null;
 
-        const effectiveAnnotation =
-          draggedAnchorPreview &&
-          draggedAnchorPreview.annotationId === annotation.id
-            ? {
-                ...annotation,
-                anchors: applyDraggedAnchorUpdate(
-                  annotation.anchors,
-                  draggedAnchorPreview.anchorIndex,
-                  draggedAnchorPreview.anchor
-                ),
-              }
-            : annotation;
+          const effectiveAnnotation =
+            draggedAnchorPreview &&
+            draggedAnchorPreview.annotationId === annotation.id
+              ? {
+                  ...annotation,
+                  anchors: applyDraggedAnchorUpdate(
+                    annotation.anchors,
+                    draggedAnchorPreview.anchorIndex,
+                    draggedAnchorPreview.anchor
+                  ),
+                }
+              : annotation;
 
-        const parsedPayload = plugin.payloadSchema.safeParse(effectiveAnnotation.payload);
-        let safePayload: unknown;
-        if (parsedPayload.success) {
-          safePayload = parsedPayload.data;
-        } else {
-          const fallbackBase = plugin.createDefaultPayload(effectiveAnnotation.anchors);
-          const mergedAttempt = plugin.payloadSchema.safeParse({
-            ...(fallbackBase && typeof fallbackBase === 'object' ? fallbackBase : {}),
-            ...(effectiveAnnotation.payload && typeof effectiveAnnotation.payload === 'object'
-              ? effectiveAnnotation.payload
-              : {}),
+          const parsedPayload = plugin.payloadSchema.safeParse(effectiveAnnotation.payload);
+          let safePayload: unknown;
+          if (parsedPayload.success) {
+            safePayload = parsedPayload.data;
+          } else {
+            const fallbackBase = plugin.createDefaultPayload(effectiveAnnotation.anchors);
+            const mergedAttempt = plugin.payloadSchema.safeParse({
+              ...(fallbackBase && typeof fallbackBase === 'object' ? fallbackBase : {}),
+              ...(effectiveAnnotation.payload && typeof effectiveAnnotation.payload === 'object'
+                ? effectiveAnnotation.payload
+                : {}),
+            });
+            safePayload = mergedAttempt.success ? mergedAttempt.data : fallbackBase;
+          }
+
+          return plugin.renderAnnotation({
+            annotation: effectiveAnnotation,
+            payload: safePayload,
+            isSelected: effectiveAnnotation.id === selectedAnnotationId,
+            projector: hostContext.projector,
+            onSelect: () => onSelectAnnotation(effectiveAnnotation.id),
+            onUpdate: (updates) => {
+              void onUpdateAnnotation(effectiveAnnotation.id, updates);
+            },
+            onDelete: () => {
+              void onDeleteAnnotation(effectiveAnnotation.id);
+            },
           });
-          safePayload = mergedAttempt.success ? mergedAttempt.data : fallbackBase;
-        }
-
-        return plugin.renderAnnotation({
-          annotation: effectiveAnnotation,
-          payload: safePayload,
-          isSelected: effectiveAnnotation.id === selectedAnnotationId,
-          projector: hostContext.projector,
-          onSelect: () => onSelectAnnotation(effectiveAnnotation.id),
-          onUpdate: (updates) => {
-            void onUpdateAnnotation(effectiveAnnotation.id, updates);
-          },
-          onDelete: () => {
-            void onDeleteAnnotation(effectiveAnnotation.id);
-          },
-        });
-      })}
+        })}
 
       {/* Interactive drag-to-edit anchor handles for selected annotation */}
-      {selectedAnnotation &&
+      {!areAnnotationsHidden &&
+        selectedAnnotation &&
         !activeTool &&
         (draggedAnchorPreview &&
         draggedAnchorPreview.annotationId === selectedAnnotation.id

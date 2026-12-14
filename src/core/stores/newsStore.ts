@@ -6,6 +6,7 @@ import {
   tokenizeCanonicalTitle,
 } from '../analytics/newsScoring';
 import type { NewsDataProvider } from '../providers/NewsDataProvider';
+import { resetNewsProxyState } from '../providers/ProxyNewsProvider';
 import { TickerSymbolSchema } from '../schemas/market';
 import {
   ByokLlmConfigSchema,
@@ -434,10 +435,14 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
       const force = options.force ?? false;
       const state = get();
 
+      const hasFallbackDemo =
+        currentProvider.id.includes('proxy') && state.isMarketEstimated;
+
       if (
         !force &&
         state.hasLoadedMarketOnce &&
-        state.marketStories.length > 0
+        state.marketStories.length > 0 &&
+        !hasFallbackDemo
       ) {
         return;
       }
@@ -447,6 +452,9 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
       }
 
       if (force) {
+        if (currentProvider.id.includes('proxy')) {
+          resetNewsProxyState();
+        }
         const clearable = currentProvider as ClearableNewsProvider;
         if (typeof clearable.clearCache === 'function') {
           clearable.clearCache('market');
@@ -657,7 +665,12 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
       const force = options.force ?? false;
       const state = get();
 
-      if (!force && state.tickerNewsBySymbol[ticker]) {
+      const existingTicker = state.tickerNewsBySymbol[ticker];
+      const hasFallbackDemo =
+        currentProvider.id.includes('proxy') &&
+        Boolean(existingTicker?.isEstimated);
+
+      if (!force && existingTicker && !hasFallbackDemo) {
         return;
       }
 
@@ -667,6 +680,9 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
       }
 
       if (force) {
+        if (currentProvider.id.includes('proxy')) {
+          resetNewsProxyState();
+        }
         const clearable = currentProvider as ClearableNewsProvider;
         if (typeof clearable.clearCache === 'function') {
           clearable.clearCache(ticker);
@@ -746,7 +762,12 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
       const force = options.force ?? false;
       const state = get();
 
-      if (!force && state.tickerEarningsBySymbol[ticker]) {
+      const existingEarnings = state.tickerEarningsBySymbol[ticker];
+      const hasFallbackDemo =
+        currentProvider.id.includes('proxy') &&
+        Boolean(existingEarnings?.isEstimated);
+
+      if (!force && existingEarnings && !hasFallbackDemo) {
         return;
       }
 
@@ -756,6 +777,9 @@ export function createNewsStore(initialProvider: NewsDataProvider): NewsStore {
       }
 
       if (force) {
+        if (currentProvider.id.includes('proxy')) {
+          resetNewsProxyState();
+        }
         const clearable = currentProvider as ClearableNewsProvider;
         if (typeof clearable.clearCache === 'function') {
           clearable.clearCache(ticker);

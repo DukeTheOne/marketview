@@ -67,7 +67,7 @@ function buildDemoMarketArticles(anchorSec: number): RawNewsArticle[] {
       title: 'Federal Reserve Signals Patient Path on Rate Cuts Amid Sticky Services Inflation',
       summary:
         'Fed officials emphasized data dependence ahead of the next FOMC decision as Treasury yields hold steady.',
-      url: 'https://www.cnbc.com/demo/fed-signals-patient-rate-cuts',
+      url: 'https://www.cnbc.com/markets/',
       sourceName: 'CNBC',
       sourceId: 'cnbc_markets',
       sourceTier: 1,
@@ -79,7 +79,7 @@ function buildDemoMarketArticles(anchorSec: number): RawNewsArticle[] {
       title: 'Fed Officials Signal Patient Rate Cuts Path as Services Inflation Stays Sticky',
       summary:
         'Policymakers reiterated patience on monetary policy easing while watching upcoming CPI and payroll data.',
-      url: 'https://www.marketwatch.com/demo/fed-patient-rate-cuts',
+      url: 'https://www.marketwatch.com/markets',
       sourceName: 'MarketWatch',
       sourceId: 'mw_top',
       sourceTier: 1,
@@ -91,7 +91,7 @@ function buildDemoMarketArticles(anchorSec: number): RawNewsArticle[] {
       title: 'Central Bank Signals Patient Rate Cuts Path Amid Sticky Inflation',
       summary:
         'Federal Reserve governors noted progress on goods prices but highlighted persistent shelter and services costs.',
-      url: 'https://www.wsj.com/demo/fed-rate-cuts-inflation',
+      url: 'https://www.wsj.com/finance',
       sourceName: 'WSJ Markets',
       sourceId: 'wsj_markets',
       sourceTier: 1,
@@ -104,7 +104,7 @@ function buildDemoMarketArticles(anchorSec: number): RawNewsArticle[] {
       title: 'Nvidia and Google Cloud Expand Strategic AI Infrastructure Partnership',
       summary:
         'Nvidia and Alphabet Google Cloud unveiled multi-year Blackwell GPU data center expansion and joint enterprise AI software integration.',
-      url: 'https://www.cnbc.com/demo/nvidia-google-cloud-ai-partnership',
+      url: 'https://www.cnbc.com/technology/',
       sourceName: 'CNBC Tech',
       sourceId: 'cnbc_tech',
       sourceTier: 1,
@@ -116,7 +116,7 @@ function buildDemoMarketArticles(anchorSec: number): RawNewsArticle[] {
       title: 'Nvidia, Google Cloud Expand Strategic AI Infrastructure Partnership Across Data Centers',
       summary:
         'The expanded NVDA and GOOG alliance accelerates next-generation AI compute clusters for enterprise cloud customers.',
-      url: 'https://www.marketwatch.com/demo/nvda-goog-ai-infrastructure',
+      url: 'https://www.marketwatch.com/markets',
       sourceName: 'MarketWatch',
       sourceId: 'mw_pulse',
       sourceTier: 1,
@@ -129,7 +129,7 @@ function buildDemoMarketArticles(anchorSec: number): RawNewsArticle[] {
       title: 'JPMorgan and Goldman Sachs Report Stronger Investment Banking and M&A Advisory Pipeline',
       summary:
         'Large US banks cite rebounding corporate debt issuance and dealmaking activity across capital markets.',
-      url: 'https://www.cnbc.com/demo/jpmorgan-goldman-ib-pipeline',
+      url: 'https://www.cnbc.com/finance/',
       sourceName: 'CNBC Finance',
       sourceId: 'cnbc_finance',
       sourceTier: 1,
@@ -142,7 +142,7 @@ function buildDemoMarketArticles(anchorSec: number): RawNewsArticle[] {
       title: 'Eli Lilly Receives FDA Approval Expansion for Metabolic Therapy Supply Capacity',
       summary:
         'Regulators cleared additional US manufacturing lines to address surging GLP-1 clinical demand.',
-      url: 'https://www.cnbc.com/demo/eli-lilly-fda-manufacturing-approval',
+      url: 'https://www.cnbc.com/health-and-science/',
       sourceName: 'CNBC Health',
       sourceId: 'cnbc_health',
       sourceTier: 1,
@@ -155,7 +155,7 @@ function buildDemoMarketArticles(anchorSec: number): RawNewsArticle[] {
       title: 'US Power Grid Operators Raise Data Center Electricity Demand Forecast as Crude Holds Steady',
       summary:
         'Utilities and natural gas producers prepare multi-gigawatt capacity upgrades alongside OPEC supply discipline.',
-      url: 'https://www.cnbc.com/demo/power-grid-data-center-energy',
+      url: 'https://www.cnbc.com/energy/',
       sourceName: 'CNBC Energy',
       sourceId: 'cnbc_energy',
       sourceTier: 1,
@@ -168,7 +168,7 @@ function buildDemoMarketArticles(anchorSec: number): RawNewsArticle[] {
       title: 'Boeing and Caterpillar Lead Industrial Rebound as Freight and Aerospace Orders Stabilize',
       summary:
         'Industrial bellwethers report steadier manufacturing backlogs and resilient commercial delivery schedules.',
-      url: 'https://www.wsj.com/demo/boeing-caterpillar-industrial-orders',
+      url: 'https://www.wsj.com/finance',
       sourceName: 'WSJ Markets',
       sourceId: 'wsj_markets',
       sourceTier: 1,
@@ -196,7 +196,7 @@ function buildDemoTickerOnlyArticles(
         title: 'Apple Schedules Developer Preview for Next-Generation On-Device Intelligence Tools',
         summary:
           'Software update focuses on localized productivity workflows across Apple Silicon devices.',
-        url: 'https://finance.yahoo.com/demo/aapl-developer-preview',
+        url: 'https://finance.yahoo.com/quote/AAPL/news/',
         sourceName: 'Yahoo Finance',
         sourceId: 'yahoo_ticker',
         sourceTier: 2,
@@ -210,7 +210,7 @@ function buildDemoTickerOnlyArticles(
         title: 'Microsoft Updates Enterprise Copilot Seat Licensing for Mid-Market Teams',
         summary:
           'New administrative controls streamline cloud seat provisioning for corporate IT departments.',
-        url: 'https://finance.yahoo.com/demo/msft-copilot-licensing',
+        url: 'https://finance.yahoo.com/quote/MSFT/news/',
         sourceName: 'Yahoo Finance',
         sourceId: 'yahoo_ticker',
         sourceTier: 2,
@@ -224,7 +224,7 @@ function buildDemoTickerOnlyArticles(
         title: 'Tesla Details Quarterly Megapack Energy Storage Deployment Milestones',
         summary:
           'Utility-scale battery deliveries expanded at the Lathrop facility during the quarter.',
-        url: 'https://finance.yahoo.com/demo/tsla-megapack-deliveries',
+        url: 'https://finance.yahoo.com/quote/TSLA/news/',
         sourceName: 'Yahoo Finance',
         sourceId: 'yahoo_ticker',
         sourceTier: 2,
@@ -238,7 +238,7 @@ function buildDemoTickerOnlyArticles(
         title: 'Nvidia Updates CUDA Developer Toolkit for Inference Latency Optimization',
         summary:
           'Minor software release improves kernel scheduling for quantized transformer workloads.',
-        url: 'https://finance.yahoo.com/demo/nvda-cuda-toolkit',
+        url: 'https://finance.yahoo.com/quote/NVDA/news/',
         sourceName: 'Yahoo Finance',
         sourceId: 'yahoo_ticker',
         sourceTier: 2,
@@ -252,7 +252,7 @@ function buildDemoTickerOnlyArticles(
         title: 'Google Cloud Introduces New Workspace Admin Security Controls',
         summary:
           'Enterprise customers gain granular regional data residency policies.',
-        url: 'https://finance.yahoo.com/demo/goog-workspace-security',
+        url: 'https://finance.yahoo.com/quote/GOOG/news/',
         sourceName: 'Yahoo Finance',
         sourceId: 'yahoo_ticker',
         sourceTier: 2,
@@ -266,7 +266,7 @@ function buildDemoTickerOnlyArticles(
         title: 'S&P 500 Equal-Weight Breadth Improves as Mega-Cap Tech Consolidates',
         summary:
           'Market breadth across financials and industrials supported broad index stability.',
-        url: 'https://finance.yahoo.com/demo/spy-breadth-update',
+        url: 'https://finance.yahoo.com/quote/SPY/news/',
         sourceName: 'Yahoo Finance',
         sourceId: 'yahoo_ticker',
         sourceTier: 2,
@@ -281,7 +281,7 @@ function buildDemoTickerOnlyArticles(
     {
       title: `${ticker} Publishes Quarterly Investor Presentation and Operational Update`,
       summary: `Management outlined routine capital allocation priorities and operating metrics for ${ticker}.`,
-      url: `https://finance.yahoo.com/demo/${ticker.toLowerCase()}-investor-update`,
+      url: `https://finance.yahoo.com/quote/${encodeURIComponent(ticker)}/news/`,
       sourceName: 'Yahoo Finance',
       sourceId: 'yahoo_ticker',
       sourceTier: 2,
@@ -299,27 +299,47 @@ function buildDemoTickerOnlyArticles(
   );
 }
 
-const DEMO_ARTICLE_BODIES_BY_SLUG: Record<string, string> = {
-  'fed-signals-patient-rate-cuts':
-    'Federal Reserve officials stressed that upcoming rate-cut timing hinges on sustained services disinflation rather than single-month goods swings. Policymakers noted that shelter and non-housing services inflation remained sticky above the central bank’s 2% target during the latest quarter. Benchmark 10-year Treasury yields held near 4.25% as interest-rate futures pared back expectations for an immediate easing move. Market participants now assign higher odds to a gradual two-cut path over the second half of the year.',
-  'nvidia-google-cloud-ai-partnership':
-    'Nvidia and Google Cloud announced a multi-year infrastructure expansion deploying next-generation Blackwell GPU clusters across enterprise cloud regions in North America and Europe. Under the agreement, Google Cloud will integrate Nvidia NIM inference microservices directly into Vertex AI workflows for Fortune 500 customers. Executives stated that enterprise demand for sovereign AI compute capacity exceeded initial 2026 forecasts by more than 30%. Supply-chain partners including TSMC and high-bandwidth memory vendors are ramping wafer allocations to support the rollout.',
-  'jpmorgan-goldman-ib-pipeline':
-    'JPMorgan and Goldman Sachs reported a 22% year-over-year pickup in announced corporate M&A mandates and investment-grade debt underwriting during the current quarter. CFO commentary highlighted tighter corporate credit spreads and stabilizing long-end yields as key catalysts unlocking delayed sponsor-backed buyouts. Advisory pipelines across technology, healthcare, and industrial roll-ups have reached their highest backlog since 2021. Analysts expect fee revenue growth to partially offset normalizing net interest income across money-center banks.',
-  'eli-lilly-fda-manufacturing-approval':
-    'The FDA cleared additional sterile fill-finish production lines for Eli Lilly’s metabolic and GLP-1 therapy portfolio, expanding domestic supply capacity by roughly 35%. Management indicated the new lines will alleviate distribution bottlenecks that previously capped new patient starts in the United States. Prescription volume for incretin therapies rose 41% year-over-year, reinforcing expectations for full-year gross margin expansion. Competing biopharma developers are accelerating oral obesity candidates to defend market share.',
-  'power-grid-data-center-energy':
-    'Regional US grid operators lifted 10-year electricity load growth forecasts by 2.4 percentage points annually, citing hyperscale AI data center interconnections across Virginia, Texas, and the Midwest. NextEra Energy and regulated utility peers outlined $18 billion in multi-year transmission and baseload generation upgrades to meet peak capacity targets. Meanwhile, Brent crude stabilized near $74 per barrel as OPEC producers maintained voluntary output discipline despite softer industrial fuel demand. Natural gas infrastructure developers pointed to rising gas-fired backup demand for continuous compute loads.',
-  'boeing-caterpillar-industrial-orders':
-    'Boeing and Caterpillar reported steadier commercial aerospace and heavy-equipment order backlogs as North American freight volumes stabilized after two quarters of destocking. Boeing confirmed monthly narrowbody delivery schedules remain on track alongside improving supplier fuselage quality metrics. Caterpillar highlighted resilient infrastructure and mining equipment demand, with dealer inventories normalizing near historical averages. Industrial margins held firm as steel and freight input costs eased from prior-year peaks.',
-};
+const DEMO_ARTICLE_BODIES_BY_KEYWORD: ReadonlyArray<{
+  keyword: string;
+  body: string;
+}> = [
+  {
+    keyword: 'rate cuts',
+    body:
+      'Federal Reserve officials stressed that upcoming rate-cut timing hinges on sustained services disinflation rather than single-month goods swings. Policymakers noted that shelter and non-housing services inflation remained sticky above the central bank’s 2% target during the latest quarter. Benchmark 10-year Treasury yields held near 4.25% as interest-rate futures pared back expectations for an immediate easing move. Market participants now assign higher odds to a gradual two-cut path over the second half of the year.',
+  },
+  {
+    keyword: 'ai infrastructure partnership',
+    body:
+      'Nvidia and Google Cloud announced a multi-year infrastructure expansion deploying next-generation Blackwell GPU clusters across enterprise cloud regions in North America and Europe. Under the agreement, Google Cloud will integrate Nvidia NIM inference microservices directly into Vertex AI workflows for Fortune 500 customers. Executives stated that enterprise demand for sovereign AI compute capacity exceeded initial 2026 forecasts by more than 30%. Supply-chain partners including TSMC and high-bandwidth memory vendors are ramping wafer allocations to support the rollout.',
+  },
+  {
+    keyword: 'investment banking',
+    body:
+      'JPMorgan and Goldman Sachs reported a 22% year-over-year pickup in announced corporate M&A mandates and investment-grade debt underwriting during the current quarter. CFO commentary highlighted tighter corporate credit spreads and stabilizing long-end yields as key catalysts unlocking delayed sponsor-backed buyouts. Advisory pipelines across technology, healthcare, and industrial roll-ups have reached their highest backlog since 2021. Analysts expect fee revenue growth to partially offset normalizing net interest income across money-center banks.',
+  },
+  {
+    keyword: 'eli lilly',
+    body:
+      'The FDA cleared additional sterile fill-finish production lines for Eli Lilly’s metabolic and GLP-1 therapy portfolio, expanding domestic supply capacity by roughly 35%. Management indicated the new lines will alleviate distribution bottlenecks that previously capped new patient starts in the United States. Prescription volume for incretin therapies rose 41% year-over-year, reinforcing expectations for full-year gross margin expansion. Competing biopharma developers are accelerating oral obesity candidates to defend market share.',
+  },
+  {
+    keyword: 'electricity demand',
+    body:
+      'Regional US grid operators lifted 10-year electricity load growth forecasts by 2.4 percentage points annually, citing hyperscale AI data center interconnections across Virginia, Texas, and the Midwest. NextEra Energy and regulated utility peers outlined $18 billion in multi-year transmission and baseload generation upgrades to meet peak capacity targets. Meanwhile, Brent crude stabilized near $74 per barrel as OPEC producers maintained voluntary output discipline despite softer industrial fuel demand. Natural gas infrastructure developers pointed to rising gas-fired backup demand for continuous compute loads.',
+  },
+  {
+    keyword: 'boeing and caterpillar',
+    body:
+      'Boeing and Caterpillar reported steadier commercial aerospace and heavy-equipment order backlogs as North American freight volumes stabilized after two quarters of destocking. Boeing confirmed monthly narrowbody delivery schedules remain on track alongside improving supplier fuselage quality metrics. Caterpillar highlighted resilient infrastructure and mining equipment demand, with dealer inventories normalizing near historical averages. Industrial margins held firm as steel and freight input costs eased from prior-year peaks.',
+  },
+];
 
 function getDemoArticleBodyForStory(story: NewsStory): string {
-  for (const src of story.sources) {
-    for (const [slug, body] of Object.entries(DEMO_ARTICLE_BODIES_BY_SLUG)) {
-      if (src.url.includes(slug)) {
-        return body;
-      }
+  const normalizedTitle = story.title.toLowerCase();
+  for (const entry of DEMO_ARTICLE_BODIES_BY_KEYWORD) {
+    if (normalizedTitle.includes(entry.keyword)) {
+      return entry.body;
     }
   }
   const tickersText =

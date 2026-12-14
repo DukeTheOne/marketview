@@ -15,6 +15,20 @@ export interface WatchlistState {
   deleteWatchlist: (id: string) => Promise<boolean>;
   addTicker: (watchlistId: string, ticker: string) => Promise<void>;
   removeTicker: (watchlistId: string, ticker: string) => Promise<void>;
+  reorderTicker: (
+    watchlistId: string,
+    fromIndex: number,
+    toIndex: number
+  ) => Promise<void>;
+  insertTickerAt: (
+    watchlistId: string,
+    ticker: string,
+    index: number
+  ) => Promise<void>;
+  restoreWatchlist: (
+    watchlist: Watchlist,
+    index?: number
+  ) => Promise<void>;
 }
 
 export type WatchlistStore = StoreApi<WatchlistState>;
@@ -175,6 +189,105 @@ export function createWatchlistStore(
       });
 
       set({ watchlists: next });
+      await repository.saveWatchlists(next);
+    },
+
+    reorderTicker: async (
+      watchlistId: string,
+      fromIndex: number,
+      toIndex: number
+    ) => {
+      if (fromIndex === toIndex) {
+        return;
+      }
+      const current = get().watchlists;
+      const target = current.find((w) => w.id === watchlistId);
+      if (!target) {
+        return;
+      }
+      if (
+        fromIndex < 0 ||
+        fromIndex >= target.tickers.length ||
+        toIndex < 0 ||
+        toIndex >= target.tickers.length
+      ) {
+        return;
+      }
+
+      const nowSec = nowSecProvider();
+      const nextTickers = [...target.tickers];
+      const [moved] = nextTickers.splice(fromIndex, 1);
+      if (moved === undefined) {
+        return;
+      }
+      nextTickers.splice(toIndex, 0, moved);
+
+      const next = current.map((w) =>
+        w.id === watchlistId
+          ? WatchlistSchema.parse({
+              ...w,
+              tickers: nextTickers,
+              updatedAt: nowSec,
+            })
+          : w
+      );
+
+      set({ watchlists: next });
+      await repository.saveWatchlists(next);
+    },
+
+    insertTickerAt: async (
+      watchlistId: string,
+      rawTicker: string,
+      index: number
+    ) => {
+      const ticker = TickerSymbolSchema.parse(rawTicker);
+      const current = get().watchlists;
+      const target = current.find((w) => w.id === watchlistId);
+      if (!target || target.tickers.includes(ticker)) {
+        return;
+      }
+
+      const nowSec = nowSecProvider();
+      const insertIdx = Math.max(0, Math.min(index, target.tickers.length));
+      const nextTickers = [...target.tickers];
+      nextTickers.splice(insertIdx, 0, ticker);
+
+      const next = current.map((w) =>
+        w.id === watchlistId
+          ? WatchlistSchema.parse({
+              ...w,
+              tickers: nextTickers,
+              updatedAt: nowSec,
+            })
+          : w
+      );
+
+      set({ watchlists: next });
+      await repository.saveWatchlists(next);
+    },
+
+    restoreWatchlist: async (rawWatchlist: Watchlist, index?: number) => {
+      const restored = WatchlistSchema.parse({
+        ...rawWatchlist,
+        updatedAt: nowSecProvider(),
+      });
+      const current = get().watchlists;
+      if (current.some((w) => w.id === restored.id)) {
+        return;
+      }
+
+      const insertIdx =
+        index === undefined
+          ? current.length
+          : Math.max(0, Math.min(index, current.length));
+      const next = [...current];
+      next.splice(insertIdx, 0, restored);
+
+      set({
+        watchlists: next,
+        activeWatchlistId: restored.id,
+      });
       await repository.saveWatchlists(next);
     },
   }));

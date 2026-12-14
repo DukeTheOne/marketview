@@ -23,6 +23,9 @@ export interface UseWorkspaceShortcutsParams {
   onCloseMobileSidebar?: () => void;
   onToggleSidebar?: () => void;
   onOpenSidebarForSearch?: () => void;
+  onCycleWatchlistTicker?: (direction: 1 | -1) => void;
+  onToggleAnnotationsHidden?: () => void;
+  onUndoAnnotation?: () => void;
 }
 
 const TIMEFRAME_SHORTCUT_MAP: Record<string, Timeframe> = {
@@ -50,6 +53,9 @@ export function useWorkspaceShortcuts({
   onCloseMobileSidebar,
   onToggleSidebar,
   onOpenSidebarForSearch,
+  onCycleWatchlistTicker,
+  onToggleAnnotationsHidden,
+  onUndoAnnotation,
 }: UseWorkspaceShortcutsParams): void {
   useEffect(() => {
     if (typeof globalThis.addEventListener !== 'function') {
@@ -88,6 +94,20 @@ export function useWorkspaceShortcuts({
           onExitMacroView?.();
         } else if (activeViewMode === 'news') {
           onExitNewsView?.();
+        }
+        return;
+      }
+
+      if (
+        !isEditable &&
+        (e.metaKey || e.ctrlKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'z'
+      ) {
+        if (activeViewMode === 'historical' && onUndoAnnotation) {
+          e.preventDefault();
+          onUndoAnnotation();
         }
         return;
       }
@@ -189,6 +209,36 @@ export function useWorkspaceShortcuts({
         return;
       }
 
+      if (keyLower === 'j') {
+        if (
+          (activeViewMode === 'historical' || activeViewMode === 'daily_1d') &&
+          onCycleWatchlistTicker
+        ) {
+          e.preventDefault();
+          onCycleWatchlistTicker(1);
+        }
+        return;
+      }
+
+      if (keyLower === 'k') {
+        if (
+          (activeViewMode === 'historical' || activeViewMode === 'daily_1d') &&
+          onCycleWatchlistTicker
+        ) {
+          e.preventDefault();
+          onCycleWatchlistTicker(-1);
+        }
+        return;
+      }
+
+      if (keyLower === 'h') {
+        if (activeViewMode === 'historical' && onToggleAnnotationsHidden) {
+          e.preventDefault();
+          onToggleAnnotationsHidden();
+        }
+        return;
+      }
+
       const mappedTf = TIMEFRAME_SHORTCUT_MAP[e.key];
       if (mappedTf) {
         e.preventDefault();
@@ -219,5 +269,8 @@ export function useWorkspaceShortcuts({
     onCloseMobileSidebar,
     onToggleSidebar,
     onOpenSidebarForSearch,
+    onCycleWatchlistTicker,
+    onToggleAnnotationsHidden,
+    onUndoAnnotation,
   ]);
 }

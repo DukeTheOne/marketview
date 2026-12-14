@@ -74,7 +74,7 @@ export function StockEarningsStrip({
         {latestFiling ? (
           <a
             data-testid="stock-latest-earnings-link"
-            href={latestFiling.url}
+            href={snapshot?.isEstimated ? fallbackSearchUrl : latestFiling.url}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex min-w-0 items-center gap-1 font-mono text-xs font-semibold text-sky-300 transition hover:text-sky-200 hover:underline"

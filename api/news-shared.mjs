@@ -265,7 +265,7 @@ export const ALLOWED_NEWS_FEEDS = Object.freeze([
     name: 'Yahoo Finance',
     tier: 2,
     categoryHint: 'headline',
-    url: 'https://finance.yahoo.com/news/rssindex',
+    url: 'https://feeds.finance.yahoo.com/rss/2.0/headline?s=%5EGSPC,%5EDJI,%5EIXIC&region=US&lang=en-US',
   }),
 ]);
 

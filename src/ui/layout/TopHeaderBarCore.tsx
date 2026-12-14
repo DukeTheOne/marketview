@@ -373,15 +373,16 @@ export function TopHeaderBarCore({
           }}
         />
       )}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900/90 px-4">
-        <div className="flex items-center gap-5">
+      <header className="flex shrink-0 flex-col border-b border-slate-800 bg-slate-900/90">
+        <div className="flex h-14 items-center justify-between gap-2 px-3 sm:px-4">
+        <div className="flex min-w-0 items-center gap-2.5 sm:gap-4 lg:gap-5">
           {onToggleSidebar && (
             <button
               type="button"
               data-testid="toggle-sidebar-btn"
               onClick={onToggleSidebar}
               title="Toggle Watchlist Sidebar (b)"
-              className={`flex h-8 w-8 items-center justify-center rounded-lg border transition ${
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition ${
                 isSidebarCollapsed
                   ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
                   : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700 hover:text-white'
@@ -395,16 +396,16 @@ export function TopHeaderBarCore({
             </button>
           )}
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
               <Activity className="h-4 w-4" />
             </div>
-            <span className="text-sm font-bold tracking-tight text-slate-100">
+            <span className="hidden lg:inline text-sm font-bold tracking-tight text-slate-100">
               MarketView
             </span>
           </div>
 
-          <div className="h-6 w-px bg-slate-800" />
+          <div className="hidden sm:block h-6 w-px shrink-0 bg-slate-800" />
 
           {/* Active Ticker Quote Summary */}
           {exitToChartHandler ? (
@@ -417,14 +418,14 @@ export function TopHeaderBarCore({
               }
               onClick={exitToChartHandler}
               title={`Return to ${activeTicker} chart`}
-              className="flex items-baseline gap-3 rounded-lg px-1.5 py-0.5 transition hover:bg-slate-800/70 cursor-pointer"
+              className="flex min-w-0 items-baseline gap-2 sm:gap-3 rounded-lg px-1.5 py-0.5 transition hover:bg-slate-800/70 cursor-pointer"
             >
-              <span className="font-mono text-lg font-bold text-white">
+              <span className="font-mono text-base sm:text-lg font-bold text-white">
                 {activeTicker}
               </span>
               {quote ? (
-                <div className="flex items-baseline gap-2">
-                  <span className="font-mono text-base font-semibold text-slate-100">
+                <div className="flex items-baseline gap-1.5 sm:gap-2 truncate">
+                  <span className="font-mono text-sm sm:text-base font-semibold text-slate-100">
                     ${quote.price.toFixed(2)}
                   </span>
                   <span
@@ -432,8 +433,11 @@ export function TopHeaderBarCore({
                       isPositive ? 'text-emerald-400' : 'text-rose-400'
                     }`}
                   >
-                    {isPositive ? '+' : ''}
-                    {quote.change.toFixed(2)} ({isPositive ? '+' : ''}
+                    <span className="hidden sm:inline">
+                      {isPositive ? '+' : ''}
+                      {quote.change.toFixed(2)}{' '}
+                    </span>
+                    ({isPositive ? '+' : ''}
                     {quote.changePercent.toFixed(2)}%)
                   </span>
                 </div>
@@ -442,13 +446,13 @@ export function TopHeaderBarCore({
               )}
             </button>
           ) : (
-            <div className="flex items-baseline gap-3">
-              <span className="font-mono text-lg font-bold text-white">
+            <div className="flex min-w-0 items-baseline gap-2 sm:gap-3">
+              <span className="font-mono text-base sm:text-lg font-bold text-white">
                 {activeTicker}
               </span>
               {quote ? (
-                <div className="flex items-baseline gap-2">
-                  <span className="font-mono text-base font-semibold text-slate-100">
+                <div className="flex items-baseline gap-1.5 sm:gap-2 truncate">
+                  <span className="font-mono text-sm sm:text-base font-semibold text-slate-100">
                     ${quote.price.toFixed(2)}
                   </span>
                   <span
@@ -456,8 +460,11 @@ export function TopHeaderBarCore({
                       isPositive ? 'text-emerald-400' : 'text-rose-400'
                     }`}
                   >
-                    {isPositive ? '+' : ''}
-                    {quote.change.toFixed(2)} ({isPositive ? '+' : ''}
+                    <span className="hidden sm:inline">
+                      {isPositive ? '+' : ''}
+                      {quote.change.toFixed(2)}{' '}
+                    </span>
+                    ({isPositive ? '+' : ''}
                     {quote.changePercent.toFixed(2)}%)
                   </span>
                 </div>
@@ -469,8 +476,8 @@ export function TopHeaderBarCore({
         </div>
 
         {/* Timeframe Switcher, Data Source Switcher, Manual Refresh & Shortcuts */}
-        <div className="flex items-center gap-3">
-          <div className="flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2 lg:gap-3">
+          <div className="hidden lg:flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5">
             {TIMEFRAMES.map((tf) => {
               const isPulsing = pulsingTimeframe === tf;
               const is1DActiveView = tf === '1D' && activeViewMode === 'daily_1d';
@@ -868,7 +875,7 @@ export function TopHeaderBarCore({
           )}
 
           {/* Keyboard Shortcuts Help Button & Popover */}
-          <div className="relative z-50">
+          <div className="hidden md:block relative z-50">
             <button
               type="button"
               data-testid="shortcuts-help-btn"
@@ -894,6 +901,38 @@ export function TopHeaderBarCore({
               minimalistMode={!showJournal && !showAlerts}
             />
           </div>
+        </div>
+        </div>
+
+        {/* Row 2: Mobile/Tablet Timeframe Strip (< lg) */}
+        <div
+          data-testid="mobile-timeframe-strip"
+          className="flex h-9 items-center justify-between gap-1 overflow-x-auto border-t border-slate-800/70 bg-slate-950/60 px-3 lg:hidden"
+        >
+          {TIMEFRAMES.map((tf) => {
+            const isPulsing = pulsingTimeframe === tf;
+            const is1DActiveView = tf === '1D' && activeViewMode === 'daily_1d';
+            return (
+              <button
+                key={`mobile-${tf}`}
+                type="button"
+                data-testid={`mobile-timeframe-btn-${tf}`}
+                data-pulsing={isPulsing ? 'true' : 'false'}
+                data-active-view={is1DActiveView ? 'true' : undefined}
+                onClick={() => handleTimeframeClick(tf)}
+                title={`Focus ${tf} scope`}
+                className={`flex-1 rounded-md px-2 py-1 font-mono text-xs font-medium transition-all duration-200 active:scale-90 ${
+                  isPulsing
+                    ? 'scale-95 bg-emerald-500/25 text-emerald-300 ring-1 ring-emerald-400/60 shadow-inner'
+                    : is1DActiveView
+                      ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/40'
+                      : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-100'
+                }`}
+              >
+                {tf}
+              </button>
+            );
+          })}
         </div>
       </header>
 

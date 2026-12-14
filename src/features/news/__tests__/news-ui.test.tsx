@@ -1679,4 +1679,37 @@ describe('Milestone 29 (AUD-016): Layered Escape Dismissal for Modals & Popovers
       }
     }
   });
+
+  it('omits clickable dead article links and synthetic SEC accession links when rendering offline demo fallback stories', async () => {
+    const demoProvider = new DeterministicDemoNewsProvider();
+    const store = createNewsStore(demoProvider);
+    await store.getState().loadMarketNews();
+    await store.getState().loadTickerNews('NVDA');
+    await store.getState().loadTickerEarnings('NVDA');
+
+    const demoMarketStory = store.getState().marketStories[0]!;
+    expect(demoMarketStory.isEstimated).toBe(true);
+
+    const inspectorHtml = renderToStaticMarkup(
+      createElement(NewsStoryInspector, {
+        story: demoMarketStory,
+        onSelectTicker: vi.fn(),
+      })
+    );
+    expect(inspectorHtml).toContain('Offline sample');
+    expect(inspectorHtml).not.toContain('data-testid="inspector-source-link-0"');
+    expect(inspectorHtml).not.toContain('/demo/');
+
+    const stockPanelHtml = renderToStaticMarkup(
+      createElement(StockDetailSplitPanel, {
+        ticker: 'NVDA',
+        dailyCandles: generateSampleDailyCandles(),
+        minimalistMode: true,
+        newsStore: store,
+      })
+    );
+    expect(stockPanelHtml).not.toContain('stock-news-external-link-');
+    expect(stockPanelHtml).toContain('https://www.sec.gov/edgar/browse/?CIK=');
+    expect(stockPanelHtml).not.toContain('/000104581026000');
+  });
 });

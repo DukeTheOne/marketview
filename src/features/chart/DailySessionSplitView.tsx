@@ -507,11 +507,8 @@ export function StockDetailSplitPanel({
               >
                 {report.etfBreadth.topHoldings.map((h) => {
                   const isUp = h.changePercent >= 0;
-                  return (
-                    <div
-                      key={h.ticker}
-                      className="flex items-center justify-between py-1 first:pt-0 last:pb-0"
-                    >
+                  const rowContent = (
+                    <>
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-slate-200">{h.ticker}</span>
                         <span className="text-[11px] text-slate-500 font-sans truncate max-w-[140px]">
@@ -543,6 +540,30 @@ export function StockDetailSplitPanel({
                           </span>
                         )}
                       </div>
+                    </>
+                  );
+
+                  if (onSelectTicker) {
+                    return (
+                      <button
+                        key={h.ticker}
+                        type="button"
+                        data-testid={`etf-holding-btn-${h.ticker}`}
+                        title={`Open ${h.ticker} chart`}
+                        onClick={() => onSelectTicker(h.ticker)}
+                        className="flex w-full items-center justify-between py-1 first:pt-0 last:pb-0 text-left rounded-md px-1.5 -mx-1.5 transition hover:bg-slate-800/50 cursor-pointer"
+                      >
+                        {rowContent}
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={h.ticker}
+                      className="flex items-center justify-between py-1 first:pt-0 last:pb-0"
+                    >
+                      {rowContent}
                     </div>
                   );
                 })}

@@ -24,6 +24,8 @@ export interface CachedNewsProviderOptions {
   earningsTtlMs?: number;
   /** On-demand story summary cache TTL in milliseconds (default: 1_800_000 = 30 min) */
   storySummaryTtlMs?: number;
+  /** Optional shorter TTL in milliseconds for `isEstimated: true` fallback snapshots */
+  fallbackTtlMs?: number;
   now?: () => number;
 }
 
@@ -71,6 +73,7 @@ export class CachedNewsDataProvider implements NewsDataProvider {
   private readonly tickerTtlMs: number;
   private readonly earningsTtlMs: number;
   private readonly storySummaryTtlMs: number;
+  private readonly fallbackTtlMs: number | null;
   private readonly now: () => number;
 
   private readonly marketCache = new Map<string, CacheEntry<MarketNewsSnapshot>>();
@@ -95,6 +98,7 @@ export class CachedNewsDataProvider implements NewsDataProvider {
     this.tickerTtlMs = options.tickerTtlMs ?? 600_000;
     this.earningsTtlMs = options.earningsTtlMs ?? 3_600_000;
     this.storySummaryTtlMs = options.storySummaryTtlMs ?? 1_800_000;
+    this.fallbackTtlMs = options.fallbackTtlMs ?? null;
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -118,9 +122,13 @@ export class CachedNewsDataProvider implements NewsDataProvider {
       .getMarketNews(options)
       .then((snapshot) => {
         const validated = MarketNewsSnapshotSchema.parse(snapshot);
+        const ttl =
+          validated.isEstimated && this.fallbackTtlMs !== null
+            ? this.fallbackTtlMs
+            : this.marketTtlMs;
         this.marketCache.set(key, {
           value: validated,
-          expiresAt: this.now() + this.marketTtlMs,
+          expiresAt: this.now() + ttl,
         });
         return validated;
       })
@@ -154,9 +162,13 @@ export class CachedNewsDataProvider implements NewsDataProvider {
       .getTickerNews(ticker, options)
       .then((snapshot) => {
         const validated = TickerNewsSnapshotSchema.parse(snapshot);
+        const ttl =
+          validated.isEstimated && this.fallbackTtlMs !== null
+            ? this.fallbackTtlMs
+            : this.tickerTtlMs;
         this.tickerCache.set(key, {
           value: validated,
-          expiresAt: this.now() + this.tickerTtlMs,
+          expiresAt: this.now() + ttl,
         });
         return validated;
       })
@@ -191,9 +203,13 @@ export class CachedNewsDataProvider implements NewsDataProvider {
       .getTickerEarnings(ticker, options)
       .then((snapshot) => {
         const validated = TickerEarningsSnapshotSchema.parse(snapshot);
+        const ttl =
+          validated.isEstimated && this.fallbackTtlMs !== null
+            ? this.fallbackTtlMs
+            : this.earningsTtlMs;
         this.earningsCache.set(key, {
           value: validated,
-          expiresAt: this.now() + this.earningsTtlMs,
+          expiresAt: this.now() + ttl,
         });
         return validated;
       })

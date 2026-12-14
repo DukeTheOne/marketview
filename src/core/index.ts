@@ -44,6 +44,7 @@ export * from './analytics/macroMetrics';
 export * from './analytics/macroEvaluation';
 export * from './analytics/newsXmlParser';
 export * from './analytics/newsScoring';
+export * from './analytics/workspaceTitle';
 export * from './serialization/workspaceExport';
 export * from './sync/firebaseSync';
 

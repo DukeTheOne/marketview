@@ -21,6 +21,7 @@ const MINIMALIST_SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     title: 'Navigation & Watchlist',
     items: [
       { keys: ['/'], description: 'Focus ticker search input' },
+      { keys: ['j', 'k'], description: 'Next / previous ticker in watchlist' },
       { keys: ['b'], description: 'Toggle Watchlist sidebar (Zen chart mode)' },
       { keys: ['i'], description: 'Toggle Stock Info split panel' },
       { keys: ['m'], description: 'Toggle Macro Economy window' },
@@ -36,6 +37,8 @@ const MINIMALIST_SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     items: [
       { keys: ['s'], description: 'Sticker Note (Memo) tool' },
       { keys: ['t'], description: 'Trendline drawing tool' },
+      { keys: ['h'], description: 'Hide / show all chart drawings' },
+      { keys: ['⌘Z', 'Ctrl+Z'], description: 'Undo last chart drawing change' },
       { keys: ['Del', '⌫'], description: 'Delete selected chart annotation' },
       {
         keys: ['Esc'],

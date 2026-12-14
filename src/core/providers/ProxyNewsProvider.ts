@@ -33,7 +33,7 @@ import {
 } from '../schemas/news';
 import type { NewsDataProvider, NewsQueryOptions } from './NewsDataProvider';
 
-export const NEWS_FEED_TIMEOUT_MS = 8_000;
+export const NEWS_FEED_TIMEOUT_MS = 25_000;
 export const NEWS_LLM_TIMEOUT_MS = 12_000;
 export const ARTICLE_BATCH_TIMEOUT_MS = 5_000;
 
@@ -114,6 +114,14 @@ const FinnhubNewsItemSchema = z.object({
   related: z.string().optional().default(''),
 });
 
+function isCoreNewsProxyRoute(url: string): boolean {
+  return (
+    url.startsWith('/api/news/feed') ||
+    url.startsWith('/api/news/ticker') ||
+    url.startsWith('/api/news/earnings')
+  );
+}
+
 let localNewsProxyDisabled = false;
 
 /**
@@ -187,7 +195,7 @@ export class ProxyNewsProvider implements NewsDataProvider {
     init: RequestInit | undefined,
     timeoutMs: number
   ): Promise<{ ok: boolean; status: number; json: unknown }> {
-    if (localNewsProxyDisabled && url.startsWith('/api/news/')) {
+    if (localNewsProxyDisabled && isCoreNewsProxyRoute(url)) {
       throw new Error('News proxy (/api/news) is unavailable on this static host.');
     }
 
@@ -206,7 +214,9 @@ export class ProxyNewsProvider implements NewsDataProvider {
         url.startsWith('/api/news/') &&
         (response.status === 404 || contentType.includes('text/html'))
       ) {
-        localNewsProxyDisabled = true;
+        if (isCoreNewsProxyRoute(url)) {
+          localNewsProxyDisabled = true;
+        }
         throw new Error(
           `News proxy unavailable (HTTP ${response.status})`
         );

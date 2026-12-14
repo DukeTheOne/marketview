@@ -2199,4 +2199,104 @@ describe('Milestone 29 — AUD-013 & AUD-014 Hardening', () => {
     await cached.getTickerNews('AAPL');
     expect(tickerCalls).toBe(4);
   });
+
+  it('DeterministicDemoNewsProvider emits non-404 landing URLs, preserves story summaries, and CachedNewsDataProvider/newsStore recover from fallback demo via fallbackTtlMs', async () => {
+    const demo = new DeterministicDemoNewsProvider({ nowSec: () => NOW_SEC });
+    const demoMarket = await demo.getMarketNews();
+    const demoTicker = await demo.getTickerNews('NVDA');
+
+    for (const story of [...demoMarket.stories, ...demoTicker.stories]) {
+      expect(story.primaryUrl).not.toContain('/demo/');
+      for (const src of story.sources) {
+        expect(src.url).not.toContain('/demo/');
+      }
+    }
+
+    const aiDeal = demoMarket.stories.find((s) =>
+      s.title.toLowerCase().includes('ai infrastructure partnership')
+    );
+    expect(aiDeal).toBeDefined();
+    const aiSummary = await demo.getStorySummary(aiDeal!);
+    expect(aiSummary.articleSummary).toContain('Blackwell');
+
+    // Optional /api/news/status or /api/news/articles 404/HTML must NOT disable /api/news/feed
+    resetNewsProxyState();
+    const proxy = new ProxyNewsProvider({
+      fetchImpl: async (url) => {
+        if (url.startsWith('/api/news/status') || url.startsWith('/api/news/articles')) {
+          return {
+            ok: false,
+            status: 404,
+            headers: { get: () => 'text/html' },
+            json: async () => ({}),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            fetchedAt: NOW_SEC,
+            articles: [
+              makeRawArticle({
+                id: 'live-1',
+                title: 'Federal Reserve Holds Benchmark Rate Steady',
+                url: 'https://www.cnbc.com/2026/12/14/fed-holds-rate.html',
+                feedCategoryHint: 'macro_policy',
+              }),
+            ],
+          }),
+        };
+      },
+    });
+    const liveFromOptional404 = await proxy.getMarketNews();
+    expect(liveFromOptional404.isEstimated).toBe(false);
+    expect(liveFromOptional404.stories[0]?.primaryUrl).toBe(
+      'https://www.cnbc.com/2026/12/14/fed-holds-rate.html'
+    );
+
+    // CachedNewsDataProvider uses fallbackTtlMs for demo fallback and newsStore recovers automatically
+    let currentTime = 1_000_000;
+    let serveLive = false;
+    let marketCalls = 0;
+    const liveSnap = await proxy.getMarketNews();
+    const inner: NewsDataProvider = {
+      id: 'proxy-news+demo-news',
+      getMarketNews: async () => {
+        marketCalls += 1;
+        return serveLive ? liveSnap : demo.getMarketNews();
+      },
+      getTickerNews: async (ticker) => demo.getTickerNews(ticker),
+      getTickerEarnings: async (ticker) => demo.getTickerEarnings(ticker),
+      getLlmStatus: async () => demo.getLlmStatus(),
+      generateTickerAiBrief: async () => null,
+      getStorySummary: async (story) => demo.getStorySummary(story),
+    };
+    const cached = new CachedNewsDataProvider(inner, {
+      marketTtlMs: 600_000,
+      tickerTtlMs: 600_000,
+      fallbackTtlMs: 60_000,
+      now: () => currentTime,
+    });
+    const store = createNewsStore(cached);
+
+    await store.getState().loadMarketNews();
+    expect(marketCalls).toBe(1);
+    expect(store.getState().isMarketEstimated).toBe(true);
+
+    // Within fallbackTtlMs, cached demo is returned without calling upstream again
+    currentTime += 30_000;
+    await store.getState().loadMarketNews();
+    expect(marketCalls).toBe(1);
+
+    // After fallbackTtlMs expires and upstream recovers, loadMarketNews() automatically upgrades to live
+    serveLive = true;
+    currentTime += 31_000;
+    await store.getState().loadMarketNews();
+    expect(marketCalls).toBe(2);
+    expect(store.getState().isMarketEstimated).toBe(false);
+    expect(store.getState().marketStories[0]?.primaryUrl).toBe(
+      'https://www.cnbc.com/2026/12/14/fed-holds-rate.html'
+    );
+  });
 });

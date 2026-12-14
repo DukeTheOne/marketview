@@ -17,6 +17,7 @@ export interface PreferencesState {
     id: string,
     timestampSec?: number
   ) => Promise<UserPreferences>;
+  clearTombstone: (id: string) => Promise<UserPreferences>;
   resetPreferences: () => Promise<UserPreferences>;
 }
 
@@ -71,6 +72,23 @@ export function createPreferencesStore(
       const now = timestampSec ?? Math.floor(Date.now() / 1000);
       const current = get().preferences.deletedIds ?? {};
       const updated = { ...current, [id]: now };
+      const next = UserPreferencesSchema.parse({
+        ...get().preferences,
+        deletedIds: updated,
+      });
+
+      set({ preferences: next });
+      await repository?.savePreferences?.(next);
+      return next;
+    },
+
+    clearTombstone: async (id: string) => {
+      const current = get().preferences.deletedIds ?? {};
+      if (!(id in current)) {
+        return get().preferences;
+      }
+      const updated = { ...current };
+      delete updated[id];
       const next = UserPreferencesSchema.parse({
         ...get().preferences,
         deletedIds: updated,

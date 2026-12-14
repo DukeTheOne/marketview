@@ -354,18 +354,20 @@ export function StockNewsSection({
                     )}
                     <span>·</span>
                     <span>{formatNewsTimestamp(story.publishedAt)}</span>
-                    <a
-                      data-testid={`stock-news-external-link-${story.id}`}
-                      href={story.primaryUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      title={`Open ${story.primarySource} article`}
-                      aria-label={`Open ${story.primarySource} article in new tab`}
-                      className="inline-flex items-center text-slate-500 transition hover:text-sky-400"
-                    >
-                      <ExternalLink className="h-2.5 w-2.5" />
-                    </a>
+                    {!story.isEstimated && (
+                      <a
+                        data-testid={`stock-news-external-link-${story.id}`}
+                        href={story.primaryUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        title={`Open ${story.primarySource} article`}
+                        aria-label={`Open ${story.primarySource} article in new tab`}
+                        className="inline-flex items-center text-slate-500 transition hover:text-sky-400"
+                      >
+                        <ExternalLink className="h-2.5 w-2.5" />
+                      </a>
+                    )}
                   </div>
 
                   {coTickers.length > 0 && (
@@ -473,16 +475,25 @@ export function StockNewsSection({
                     )}
 
                     <div className="flex items-center justify-end border-t border-slate-800/70 pt-1.5">
-                      <a
-                        data-testid={`stock-news-read-source-${story.id}`}
-                        href={story.primaryUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-sky-400 transition hover:text-sky-300"
-                      >
-                        <span>Read source ↗</span>
-                      </a>
+                      {story.isEstimated ? (
+                        <span
+                          data-testid={`stock-news-offline-sample-${story.id}`}
+                          className="font-mono text-[10px] text-amber-300/80"
+                        >
+                          Offline demo sample
+                        </span>
+                      ) : (
+                        <a
+                          data-testid={`stock-news-read-source-${story.id}`}
+                          href={story.primaryUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-sky-400 transition hover:text-sky-300"
+                        >
+                          <span>Read source ↗</span>
+                        </a>
+                      )}
                     </div>
                   </div>
                 )}

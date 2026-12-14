@@ -23,11 +23,14 @@ import {
   createNewsStore,
   createPreferencesStore,
   createWatchlistStore,
+  formatWorkspaceDocumentTitle,
   getCandleSeriesKey,
+  sortWatchlistTickers,
   type MacroDataProvider,
   type MarketDataProvider,
   type NewsDataProvider,
   type Timeframe,
+  type WatchlistSortMode,
   type WorkspaceBackup,
   type WorkspaceViewMode,
 } from './core';
@@ -43,6 +46,7 @@ import { NewsDashboardView } from './features/news/NewsDashboardView';
 import { useCloudSync } from './features/workspace/useCloudSync';
 import { useWorkspaceShortcuts } from './features/workspace/useWorkspaceShortcuts';
 import { TopHeaderBarCore } from './ui/layout/TopHeaderBarCore';
+import { UndoToast, type UndoToastItem } from './ui/feedback/UndoToast';
 import { loadLocalLlmConfig } from './ui/news/localLlmSettings';
 import type { ProviderMode } from './ui/providers/ProviderSettingsPopover';
 import { WatchlistSidebar } from './ui/watchlist/WatchlistSidebar';
@@ -123,6 +127,7 @@ function createConfiguredNewsProvider(): NewsDataProvider {
     {
       marketTtlMs: 600_000,
       tickerTtlMs: 600_000,
+      fallbackTtlMs: 60_000,
     }
   );
 }
@@ -144,6 +149,9 @@ export function App() {
     return window.matchMedia('(max-width: 1023px)').matches;
   });
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [watchlistSortMode, setWatchlistSortMode] = useState<WatchlistSortMode>('custom');
+  const [areAnnotationsHidden, setAreAnnotationsHidden] = useState(false);
+  const [undoToast, setUndoToast] = useState<UndoToastItem | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
   const isHydratedRef = useRef(false);
 
@@ -206,11 +214,24 @@ export function App() {
     annotationStore,
     (s) => s.selectedAnnotationId
   );
+  const canUndoAnnotation = useStore(
+    annotationStore,
+    (s) => s.undoStack.length > 0
+  );
 
   const savedPreferences = useStore(preferencesStore, (s) => s.preferences);
 
   const activeWatchlist =
     watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0];
+  const displayedWatchlistTickers = useMemo(
+    () =>
+      sortWatchlistTickers(
+        activeWatchlist?.tickers ?? [],
+        watchlistSortMode,
+        quotesByTicker
+      ),
+    [activeWatchlist, watchlistSortMode, quotesByTicker]
+  );
 
   const bumpFocusRevision = useCallback(() => {
     setFocusRevision((rev) => rev + 1);
@@ -503,6 +524,56 @@ export function App() {
     }
   }, [isNarrowViewport, preferencesStore]);
 
+  const handleCycleWatchlistTicker = useCallback(
+    (direction: 1 | -1) => {
+      if (displayedWatchlistTickers.length === 0) {
+        return;
+      }
+      const currentIdx = displayedWatchlistTickers.indexOf(activeTicker);
+      const nextIdx =
+        currentIdx === -1
+          ? 0
+          : (currentIdx + direction + displayedWatchlistTickers.length) %
+            displayedWatchlistTickers.length;
+      const nextTicker = displayedWatchlistTickers[nextIdx];
+      if (!nextTicker || nextTicker === activeTicker) {
+        return;
+      }
+      void marketStore.getState().setActiveTicker(nextTicker);
+      void preferencesStore
+        .getState()
+        .updatePreferences({ activeTicker: nextTicker });
+    },
+    [displayedWatchlistTickers, activeTicker, marketStore, preferencesStore]
+  );
+
+  const handleToggleAnnotationsHidden = useCallback(() => {
+    setAreAnnotationsHidden((prev) => !prev);
+  }, []);
+
+  const handleSelectAnnotationTool = useCallback(
+    (tool: Parameters<ReturnType<typeof annotationStore.getState>['setActiveTool']>[0]) => {
+      annotationStore.getState().setActiveTool(tool);
+      if (tool !== null) {
+        setAreAnnotationsHidden(false);
+      }
+    },
+    [annotationStore]
+  );
+
+  const handleUndoAnnotation = useCallback(async () => {
+    const result = await annotationStore.getState().undoLastAction();
+    if (!result) {
+      return;
+    }
+    if (result.restoredId) {
+      await preferencesStore.getState().clearTombstone(result.restoredId);
+    }
+    if (result.deletedId) {
+      await preferencesStore.getState().recordTombstone(result.deletedId);
+    }
+  }, [annotationStore, preferencesStore]);
+
   // Minimalist Keyboard-First Workflow Shortcuts
   useWorkspaceShortcuts({
     activeViewMode,
@@ -520,6 +591,11 @@ export function App() {
     onCloseMobileSidebar: () => setIsMobileSidebarOpen(false),
     onToggleSidebar: handleToggleSidebar,
     onOpenSidebarForSearch: handleOpenSidebarForSearch,
+    onCycleWatchlistTicker: handleCycleWatchlistTicker,
+    onToggleAnnotationsHidden: handleToggleAnnotationsHidden,
+    onUndoAnnotation: () => {
+      void handleUndoAnnotation();
+    },
   });
 
   useEffect(() => {
@@ -569,6 +645,17 @@ export function App() {
   const activeCandles = candlesByKey[seriesKey] ?? [];
   const activeIntradayCandles = intradayCandlesByTicker[activeTicker] ?? [];
   const activeQuote = quotesByTicker[activeTicker];
+
+  useEffect(() => {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    document.title = formatWorkspaceDocumentTitle({
+      activeViewMode,
+      activeTicker,
+      quote: activeQuote,
+    });
+  }, [activeViewMode, activeTicker, activeQuote]);
 
   const activeTickerAnnotations = useMemo(
     () => annotations.filter((a) => a.ticker === activeTicker),
@@ -687,6 +774,13 @@ export function App() {
           responsiveOverlay={true}
           isMobileOverlayOpen={isMobileSidebarOpen}
           onCloseMobileOverlay={() => setIsMobileSidebarOpen(false)}
+          sortMode={watchlistSortMode}
+          onChangeSortMode={setWatchlistSortMode}
+          onReorderTicker={async (watchlistId, fromIndex, toIndex) => {
+            await watchlistStore
+              .getState()
+              .reorderTicker(watchlistId, fromIndex, toIndex);
+          }}
           onSearchTickers={(q) => marketStore.getState().searchTickers(q)}
           onSelectWatchlist={(id) => {
             watchlistStore.getState().selectWatchlist(id);
@@ -701,9 +795,30 @@ export function App() {
             await watchlistStore.getState().renameWatchlist(id, newName);
           }}
           onDeleteWatchlist={async (id) => {
+            const currentWatchlists = watchlistStore.getState().watchlists;
+            const prevIndex = currentWatchlists.findIndex((w) => w.id === id);
+            const targetWatchlist =
+              prevIndex >= 0 ? currentWatchlists[prevIndex] : undefined;
             const deleted = await watchlistStore.getState().deleteWatchlist(id);
             if (deleted) {
               await preferencesStore.getState().recordTombstone(id);
+              if (targetWatchlist) {
+                setUndoToast({
+                  id: `undo-wl-${id}-${Date.now()}`,
+                  message: `Deleted "${targetWatchlist.name}"`,
+                  onUndo: async () => {
+                    await watchlistStore
+                      .getState()
+                      .restoreWatchlist(targetWatchlist, prevIndex);
+                    await preferencesStore
+                      .getState()
+                      .clearTombstone(targetWatchlist.id);
+                    await preferencesStore
+                      .getState()
+                      .updatePreferences({ activeWatchlistId: targetWatchlist.id });
+                  },
+                });
+              }
             }
           }}
           onAddTicker={async (watchlistId, ticker) => {
@@ -720,7 +835,22 @@ export function App() {
             }
           }}
           onRemoveTicker={async (watchlistId, ticker) => {
+            const targetWatchlist = watchlistStore
+              .getState()
+              .watchlists.find((w) => w.id === watchlistId);
+            const prevIndex = targetWatchlist?.tickers.indexOf(ticker) ?? -1;
             await watchlistStore.getState().removeTicker(watchlistId, ticker);
+            if (prevIndex >= 0) {
+              setUndoToast({
+                id: `undo-ticker-${watchlistId}-${ticker}-${Date.now()}`,
+                message: `Removed ${ticker}`,
+                onUndo: async () => {
+                  await watchlistStore
+                    .getState()
+                    .insertTickerAt(watchlistId, ticker, prevIndex);
+                },
+              });
+            }
           }}
           onSelectTicker={(ticker) => {
             void marketStore.getState().setActiveTicker(ticker);
@@ -787,18 +917,22 @@ export function App() {
                     activeTool={activeTool}
                     annotationCount={activeTickerAnnotations.length}
                     showAdvancedTools={false}
-                    onSelectTool={(tool) => {
-                      annotationStore.getState().setActiveTool(tool);
+                    compactMinimalist={true}
+                    areAnnotationsHidden={areAnnotationsHidden}
+                    onToggleAnnotationsHidden={handleToggleAnnotationsHidden}
+                    canUndo={canUndoAnnotation}
+                    onUndo={() => {
+                      void handleUndoAnnotation();
                     }}
+                    onSelectTool={handleSelectAnnotationTool}
                   />
                   <OverlayCanvasCore
                     hostContext={hostContext}
                     annotations={annotations}
                     activeTool={activeTool}
                     selectedAnnotationId={selectedAnnotationId}
-                    onSelectTool={(tool) => {
-                      annotationStore.getState().setActiveTool(tool);
-                    }}
+                    areAnnotationsHidden={areAnnotationsHidden}
+                    onSelectTool={handleSelectAnnotationTool}
                     onSelectAnnotation={(id) => {
                       annotationStore.getState().selectAnnotation(id);
                     }}
@@ -836,6 +970,7 @@ export function App() {
           />
         )}
       </main>
+      <UndoToast toast={undoToast} onDismiss={() => setUndoToast(null)} />
     </div>
   );
 }

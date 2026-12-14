@@ -368,34 +368,56 @@ export function NewsStoryInspector({
           Coverage Cluster ({story.sources.length})
         </div>
         <div className="space-y-1.5">
-          {story.sources.map((src, idx) => (
-            <a
-              key={`${src.sourceId}-${idx}`}
-              href={src.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid={`inspector-source-link-${idx}`}
-              className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-950/50 px-3 py-2 text-xs transition hover:border-slate-700 hover:bg-slate-900"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[11px] font-semibold text-slate-200">
-                    {src.sourceName}
-                  </span>
-                  <span className="rounded bg-slate-800 px-1 py-0.2 font-mono text-[9px] text-slate-400">
-                    Tier {src.sourceTier}
-                  </span>
-                  <span className="font-mono text-[10px] text-slate-500">
-                    {formatNewsTimestamp(src.publishedAt)}
-                  </span>
+          {story.sources.map((src, idx) => {
+            const content = (
+              <>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[11px] font-semibold text-slate-200">
+                      {src.sourceName}
+                    </span>
+                    <span className="rounded bg-slate-800 px-1 py-0.2 font-mono text-[9px] text-slate-400">
+                      Tier {src.sourceTier}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-500">
+                      {formatNewsTimestamp(src.publishedAt)}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-[11px] text-slate-400">
+                    {src.title}
+                  </p>
                 </div>
-                <p className="mt-0.5 truncate text-[11px] text-slate-400">
-                  {src.title}
-                </p>
+                {story.isEstimated ? (
+                  <span className="shrink-0 font-mono text-[10px] text-amber-300/80">
+                    Offline sample
+                  </span>
+                ) : (
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                )}
+              </>
+            );
+
+            return story.isEstimated ? (
+              <div
+                key={`${src.sourceId}-${idx}`}
+                data-testid={`inspector-source-demo-${idx}`}
+                className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-950/50 px-3 py-2 text-xs"
+              >
+                {content}
               </div>
-              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-            </a>
-          ))}
+            ) : (
+              <a
+                key={`${src.sourceId}-${idx}`}
+                href={src.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid={`inspector-source-link-${idx}`}
+                className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-950/50 px-3 py-2 text-xs transition hover:border-slate-700 hover:bg-slate-900"
+              >
+                {content}
+              </a>
+            );
+          })}
         </div>
       </div>
     </section>
